@@ -252,7 +252,11 @@ impl Cli {
                     ("sources".into(), state.manifest.sources.clone()),
                     ("vendor".into(), state.manifest.vendor.clone()),
                 ];
-                for target in &state.manifest.host(&store.host)?.targets {
+                let host = state.manifest.host(&store.host)?;
+                if let Some(ios) = &host.ios {
+                    names.push(("ios".into(), ios.clone()));
+                }
+                for target in &host.targets {
                     if let Some(gui) = &state.manifest.targets[target].gui {
                         names.push((format!("gui --target {target}"), gui.clone()));
                     }

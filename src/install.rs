@@ -167,11 +167,9 @@ impl Store {
                 desired.insert(state.manifest.component(&self.host, component, None)?);
             }
         }
-        let changed = self.apply(&mut state, desired)?;
+        let affected = self.apply(&mut state, desired)?;
         self.proxies(&root)?;
-        if changed && !skip_docs {
-            self.try_docs(&state, &selected);
-        }
+        self.refresh_docs(&state, affected, skip_docs)?;
         self.set_default(&state.manifest.version, true)?;
         Ok(state)
     }
@@ -207,6 +205,15 @@ impl Store {
         if old.components.contains(&old.manifest.vendor) {
             desired.insert(state.manifest.vendor.clone());
         }
+        if old
+            .manifest
+            .host(&self.host)?
+            .ios
+            .as_ref()
+            .is_some_and(|ios| old.components.contains(ios))
+        {
+            desired.insert(state.manifest.component(&self.host, "ios", None)?);
+        }
         for target in &targets {
             let gui = old.manifest.targets[target]
                 .gui
@@ -214,15 +221,13 @@ impl Store {
                 .is_some_and(|gui| old.components.contains(gui));
             desired.extend(state.manifest.target_components(&self.host, target, gui)?);
         }
-        let changed = self.apply(&mut state, desired)?;
+        let affected = self.apply(&mut state, desired)?;
         self.proxies(&root)?;
-        if changed && !skip_docs {
-            self.try_docs(&state, &targets);
-        }
+        self.refresh_docs(&state, affected, skip_docs)?;
         self.set_default(&state.manifest.version, false)
     }
 
-    fn apply(&self, state: &mut State, desired: BTreeSet<String>) -> Result<bool> {
+    fn apply(&self, state: &mut State, desired: BTreeSet<String>) -> Result<Vec<String>> {
         state.validate_selection(&desired)?;
         let root = self.root(&state.manifest.version)?;
         let is_new = !root.join(STATE).is_file();
@@ -230,7 +235,7 @@ impl Store {
         let removed: Vec<_> = state.components.difference(&desired).cloned().collect();
         if added.is_empty() && removed.is_empty() {
             println!("Toolchain {} is already installed", state.manifest.version);
-            return Ok(false);
+            return Ok(Vec::new());
         }
         let size: u64 = added
             .iter()
@@ -305,9 +310,43 @@ impl Store {
             }
             prune(&root, &removals);
         }
+        // One archive can change the libraries exposed by several targets.
+        let affected: Vec<_> = next
+            .manifest
+            .host(&self.host)?
+            .targets
+            .iter()
+            .filter(|name| {
+                let target = &next.manifest.targets[*name];
+                std::iter::once(&target.base)
+                    .chain(target.gui.as_ref())
+                    .any(|component| {
+                        state.components.contains(component) != next.components.contains(component)
+                    })
+            })
+            .cloned()
+            .collect();
         *state = next;
         println!("Installed {}", state.manifest.version);
-        Ok(true)
+        Ok(affected)
+    }
+
+    fn refresh_docs(&self, state: &State, mut affected: Vec<String>, skip: bool) -> Result<()> {
+        if affected.is_empty() {
+            return Ok(());
+        }
+        self.clear_docs(state, &affected)?;
+        if !skip {
+            affected.retain(|name| {
+                state
+                    .components
+                    .contains(&state.manifest.targets[name].base)
+            });
+            if !affected.is_empty() {
+                self.try_docs(state, &affected);
+            }
+        }
+        Ok(())
     }
 
     pub fn targets_change(
@@ -334,14 +373,8 @@ impl Store {
                 desired.retain(|item| !components.contains(item));
             }
         }
-        let changed = self.apply(&mut state, desired)?;
-        if changed && add && !skip_docs {
-            self.try_docs(&state, targets);
-        }
-        if changed && !add {
-            self.clear_docs(&state, targets)?;
-        }
-        Ok(())
+        let affected = self.apply(&mut state, desired)?;
+        self.refresh_docs(&state, affected, skip_docs)
     }
 
     pub fn component_change(
@@ -361,14 +394,8 @@ impl Store {
         } else {
             desired.remove(&component);
         }
-        let changed = self.apply(&mut state, desired)?;
-        if changed && let Some(target) = target {
-            self.clear_docs(&state, &[target.into()])?;
-            if !skip_docs {
-                self.try_docs(&state, &[target.into()]);
-            }
-        }
-        Ok(())
+        let affected = self.apply(&mut state, desired)?;
+        self.refresh_docs(&state, affected, skip_docs)
     }
 
     pub fn remove(&self, version: &str) -> Result<()> {

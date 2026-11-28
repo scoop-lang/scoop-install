@@ -3,6 +3,7 @@
 import hashlib
 import http.server
 import io
+import json
 import os
 import platform
 import subprocess
@@ -156,7 +157,7 @@ class InstallerTests(unittest.TestCase):
             "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
         }
 
-    def release(self, version, *, gui=True):
+    def release(self, version, *, gui=True, ios=False):
         tool = self.tool.read_bytes()
         files = {
             "VERSION": (version + "\n").encode(),
@@ -184,9 +185,20 @@ class InstallerTests(unittest.TestCase):
         lines = [
             f'schema = 1\nrelease = "{version}"\nversion = "{version}"\nrevision = "revision-{version}"\nsources = "sources"\nvendor = "vendor"'
         ]
+        ios_targets = ["aarch64-apple-ios", "aarch64-apple-ios-sim"] if ios else []
+        available = [DEFAULT, ALTERNATE, *ios_targets]
         lines.append(
-            f'[hosts."{HOST}"]\ndefault-target = "{DEFAULT}"\ntargets = ["{DEFAULT}", "{ALTERNATE}"]\nbin = "bin"'
+            f'[hosts."{HOST}"]\ndefault-target = "{DEFAULT}"\ntargets = {json.dumps(available)}\nbin = "bin"'
         )
+        if ios:
+            lines.append('ios = "ios"')
+            archives["ios"] = self.archive(
+                version,
+                "ios",
+                {f"lib/{target}/scoop.ui.slib": b"prebuilt iOS UI" for target in ios_targets},
+            )
+            for target in ios_targets:
+                lines.append(f'[targets."{target}"]\nbase = "ios"')
         if HOST != "x86_64-pc-windows-gnullvm":
             lines.append(
                 f'[hosts.x86_64-pc-windows-gnullvm]\ndefault-target = "{MINGW}"\ntargets = ["{MINGW}"]\nbin = "bin"'
@@ -308,6 +320,38 @@ class InstallerTests(unittest.TestCase):
             self.cli("run", "1.0.0", "scoop-clang", "--version").stdout.strip(), "1.0.0"
         )
         self.assertTrue((self.site / "1.0.0/bin.tar.xz").is_file())
+
+    @unittest.skipUnless(HOST == "aarch64-apple-darwin", "Apple Silicon iOS distribution")
+    def test_optional_ios_archive_owns_both_targets(self):
+        device, simulator = "aarch64-apple-ios", "aarch64-apple-ios-sim"
+        self.release("1.0.0", ios=True)
+        self.install()
+        self.assertIn("ios", self.cli("component", "list").stdout.splitlines())
+        self.assertNotIn("/1.0.0/ios.tar.xz", self.requests)
+        self.cli("component", "add", "ios", "--skip-docs")
+        self.cli("target", "add", device, "--skip-docs")
+        result = self.cli("component", "remove", "gui", "--target", device, success=False)
+        self.assertIn("included in the ios component", result.stderr)
+        self.assertEqual(self.requests.count("/1.0.0/ios.tar.xz"), 1)
+        for target in (device, simulator):
+            self.assertTrue((self.installed() / "lib" / target / "scoop.ui.slib").is_file())
+            docs = self.installed() / "docs" / target
+            docs.mkdir(parents=True)
+            (docs / "index.html").touch()
+        self.cli("target", "remove", simulator)
+        for target in (device, simulator):
+            self.assertFalse((self.installed() / "lib" / target).exists())
+            self.assertFalse((self.installed() / "docs" / target).exists())
+        self.assertTrue((self.installed() / "lib" / DEFAULT).is_dir())
+        self.cli("target", "add", simulator, "--skip-docs")
+        self.release("2.0.0", ios=True)
+        self.cli("update", "--skip-docs")
+        installed = self.cli("target", "list", "--installed").stdout
+        for target in (device, simulator):
+            self.assertIn(target + " (installed)", installed.splitlines())
+        self.assertIn("ios (installed)", self.cli("component", "list", "--installed").stdout)
+        self.cli("component", "remove", "ios")
+        self.assertNotIn("ios", self.state("2.0.0")["components"])
 
     def test_component_add_remove_retains_unowned_files_and_dependencies(self):
         self.install()
