@@ -330,6 +330,8 @@ class InstallerTests(unittest.TestCase):
         self.assertNotIn("/1.0.0/ios.tar.xz", self.requests)
         self.cli("component", "add", "ios", "--skip-docs")
         self.cli("target", "add", device, "--skip-docs")
+        result = self.cli("component", "remove", "gui", "--target", device, success=False)
+        self.assertIn("included in the ios component", result.stderr)
         self.assertEqual(self.requests.count("/1.0.0/ios.tar.xz"), 1)
         for target in (device, simulator):
             self.assertTrue((self.installed() / "lib" / target / "scoop.ui.slib").is_file())

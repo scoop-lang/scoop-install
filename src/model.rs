@@ -139,7 +139,12 @@ impl Manifest {
             "gui" => {
                 let name =
                     target.ok_or_else(|| anyhow::anyhow!("GUI requires --target <target>"))?;
-                self.target(host, name)?
+                let target = self.target(host, name)?;
+                ensure!(
+                    self.host(host)?.ios.as_ref() != Some(&target.base),
+                    "GUI libraries for {name} are included in the ios component; manage it with scoop-install component add/remove ios"
+                );
+                target
                     .gui
                     .clone()
                     .ok_or_else(|| anyhow::anyhow!("Target {name} has no GUI component"))

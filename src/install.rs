@@ -204,6 +204,15 @@ impl Store {
         if old.components.contains(&old.manifest.vendor) {
             desired.insert(state.manifest.vendor.clone());
         }
+        if old
+            .manifest
+            .host(&self.host)?
+            .ios
+            .as_ref()
+            .is_some_and(|ios| old.components.contains(ios))
+        {
+            desired.insert(state.manifest.component(&self.host, "ios", None)?);
+        }
         for target in &targets {
             let gui = old.manifest.targets[target]
                 .gui
