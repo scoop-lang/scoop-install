@@ -167,8 +167,9 @@ impl Store {
                 desired.insert(state.manifest.component(&self.host, component, None)?);
             }
         }
-        self.apply(&mut state, desired, skip_docs)?;
+        let affected = self.apply(&mut state, desired)?;
         self.proxies(&root)?;
+        self.refresh_docs(&state, affected, skip_docs)?;
         self.set_default(&state.manifest.version, true)?;
         Ok(state)
     }
@@ -220,12 +221,13 @@ impl Store {
                 .is_some_and(|gui| old.components.contains(gui));
             desired.extend(state.manifest.target_components(&self.host, target, gui)?);
         }
-        self.apply(&mut state, desired, skip_docs)?;
+        let affected = self.apply(&mut state, desired)?;
         self.proxies(&root)?;
+        self.refresh_docs(&state, affected, skip_docs)?;
         self.set_default(&state.manifest.version, false)
     }
 
-    fn apply(&self, state: &mut State, desired: BTreeSet<String>, skip_docs: bool) -> Result<()> {
+    fn apply(&self, state: &mut State, desired: BTreeSet<String>) -> Result<Vec<String>> {
         state.validate_selection(&desired)?;
         let root = self.root(&state.manifest.version)?;
         let is_new = !root.join(STATE).is_file();
@@ -233,7 +235,7 @@ impl Store {
         let removed: Vec<_> = state.components.difference(&desired).cloned().collect();
         if added.is_empty() && removed.is_empty() {
             println!("Toolchain {} is already installed", state.manifest.version);
-            return Ok(());
+            return Ok(Vec::new());
         }
         let size: u64 = added
             .iter()
@@ -326,20 +328,22 @@ impl Store {
             .collect();
         *state = next;
         println!("Installed {}", state.manifest.version);
-        if !affected.is_empty() {
-            self.clear_docs(state, &affected)?;
-            if !skip_docs {
-                let installed: Vec<_> = affected
-                    .into_iter()
-                    .filter(|name| {
-                        state
-                            .components
-                            .contains(&state.manifest.targets[name].base)
-                    })
-                    .collect();
-                if !installed.is_empty() {
-                    self.try_docs(state, &installed);
-                }
+        Ok(affected)
+    }
+
+    fn refresh_docs(&self, state: &State, mut affected: Vec<String>, skip: bool) -> Result<()> {
+        if affected.is_empty() {
+            return Ok(());
+        }
+        self.clear_docs(state, &affected)?;
+        if !skip {
+            affected.retain(|name| {
+                state
+                    .components
+                    .contains(&state.manifest.targets[name].base)
+            });
+            if !affected.is_empty() {
+                self.try_docs(state, &affected);
             }
         }
         Ok(())
@@ -369,7 +373,8 @@ impl Store {
                 desired.retain(|item| !components.contains(item));
             }
         }
-        self.apply(&mut state, desired, skip_docs)
+        let affected = self.apply(&mut state, desired)?;
+        self.refresh_docs(&state, affected, skip_docs)
     }
 
     pub fn component_change(
@@ -389,7 +394,8 @@ impl Store {
         } else {
             desired.remove(&component);
         }
-        self.apply(&mut state, desired, skip_docs)
+        let affected = self.apply(&mut state, desired)?;
+        self.refresh_docs(&state, affected, skip_docs)
     }
 
     pub fn remove(&self, version: &str) -> Result<()> {
