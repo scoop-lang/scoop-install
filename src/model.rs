@@ -16,6 +16,8 @@ pub struct Host {
     pub default_target: String,
     pub targets: Vec<String>,
     pub bin: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ios: Option<String>,
     #[serde(default)]
     pub requirements: BTreeMap<String, String>,
 }
@@ -72,6 +74,7 @@ impl Manifest {
                 "Default target missing for {name}"
             );
             references.insert(&host.bin);
+            references.extend(host.ios.as_deref());
             for target in &host.targets {
                 ensure!(self.targets.contains_key(target), "Missing target {target}");
             }
@@ -118,7 +121,7 @@ impl Manifest {
         let target = self.target(host, name)?;
         let mut components = BTreeSet::from([target.base.clone()]);
         components.extend(target.native.clone());
-        if gui {
+        if gui && self.host(host)?.ios.as_ref() != Some(&target.base) {
             components.insert(target.gui.clone().ok_or_else(|| {
                 anyhow::anyhow!("Target {name} has no GUI component in {}", self.version)
             })?);
@@ -130,6 +133,9 @@ impl Manifest {
         match name {
             "sources" if target.is_none() => Ok(self.sources.clone()),
             "vendor" if target.is_none() => Ok(self.vendor.clone()),
+            "ios" if target.is_none() => self.host(host)?.ios.clone().ok_or_else(|| {
+                anyhow::anyhow!("Release {} has no iOS component for {host}", self.version)
+            }),
             "gui" => {
                 let name =
                     target.ok_or_else(|| anyhow::anyhow!("GUI requires --target <target>"))?;
@@ -138,7 +144,7 @@ impl Manifest {
                     .clone()
                     .ok_or_else(|| anyhow::anyhow!("Target {name} has no GUI component"))
             }
-            _ => bail!("Expected sources, vendor, or gui with --target"),
+            _ => bail!("Expected sources, vendor, ios, or gui with --target"),
         }
     }
 }

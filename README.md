@@ -18,6 +18,7 @@ scoop-install toolchain install 0.0.0-dev.20261111 --target x86_64-apple-darwin
 scoop-install target add aarch64-apple-darwin
 scoop-install component add gui --target aarch64-apple-darwin
 scoop-install component add vendor
+scoop-install component add ios
 scoop-install default 0.0.0-dev.20261111
 scoop-install run 0.0.0-dev.20261111 scoop --version
 scoop-install update
@@ -33,6 +34,8 @@ scoop-install show
 version = "0.0.0-dev.20261111"
 targets = ["aarch64-apple-darwin"]
 ```
+
+Apple Silicon macOS 的发行清单提供 `ios` 时，可以用 `component add ios` 一次安装 arm64 iPhone/iPad 真机和模拟器的基础库、UI 与运行时，也可以在首次安装时传 `--component ios`。两个 iOS target 共用一个归档，添加或删除其中任一 target 都作用于两者；卸载整个组件使用 `component remove ios`。
 
 `target list --installed`、`component list --installed` 查询所选版本；`--toolchain <version>` 显式选择。`target remove <target>` 一起删除该目标的 GUI 和 native；`component remove gui --target <target>` 只删除 GUI；`component remove vendor` 删除上游源码。删除当前默认 toolchain 前先选择另一版本。sources 目前还提供必需的 FFI 头，不能单独删除。
 

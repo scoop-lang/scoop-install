@@ -167,11 +167,8 @@ impl Store {
                 desired.insert(state.manifest.component(&self.host, component, None)?);
             }
         }
-        let changed = self.apply(&mut state, desired)?;
+        self.apply(&mut state, desired, skip_docs)?;
         self.proxies(&root)?;
-        if changed && !skip_docs {
-            self.try_docs(&state, &selected);
-        }
         self.set_default(&state.manifest.version, true)?;
         Ok(state)
     }
@@ -214,15 +211,12 @@ impl Store {
                 .is_some_and(|gui| old.components.contains(gui));
             desired.extend(state.manifest.target_components(&self.host, target, gui)?);
         }
-        let changed = self.apply(&mut state, desired)?;
+        self.apply(&mut state, desired, skip_docs)?;
         self.proxies(&root)?;
-        if changed && !skip_docs {
-            self.try_docs(&state, &targets);
-        }
         self.set_default(&state.manifest.version, false)
     }
 
-    fn apply(&self, state: &mut State, desired: BTreeSet<String>) -> Result<bool> {
+    fn apply(&self, state: &mut State, desired: BTreeSet<String>, skip_docs: bool) -> Result<()> {
         state.validate_selection(&desired)?;
         let root = self.root(&state.manifest.version)?;
         let is_new = !root.join(STATE).is_file();
@@ -230,7 +224,7 @@ impl Store {
         let removed: Vec<_> = state.components.difference(&desired).cloned().collect();
         if added.is_empty() && removed.is_empty() {
             println!("Toolchain {} is already installed", state.manifest.version);
-            return Ok(false);
+            return Ok(());
         }
         let size: u64 = added
             .iter()
@@ -305,9 +299,41 @@ impl Store {
             }
             prune(&root, &removals);
         }
+        // One archive can change the libraries exposed by several targets.
+        let affected: Vec<_> = next
+            .manifest
+            .host(&self.host)?
+            .targets
+            .iter()
+            .filter(|name| {
+                let target = &next.manifest.targets[*name];
+                std::iter::once(&target.base)
+                    .chain(target.gui.as_ref())
+                    .any(|component| {
+                        state.components.contains(component) != next.components.contains(component)
+                    })
+            })
+            .cloned()
+            .collect();
         *state = next;
         println!("Installed {}", state.manifest.version);
-        Ok(true)
+        if !affected.is_empty() {
+            self.clear_docs(state, &affected)?;
+            if !skip_docs {
+                let installed: Vec<_> = affected
+                    .into_iter()
+                    .filter(|name| {
+                        state
+                            .components
+                            .contains(&state.manifest.targets[name].base)
+                    })
+                    .collect();
+                if !installed.is_empty() {
+                    self.try_docs(state, &installed);
+                }
+            }
+        }
+        Ok(())
     }
 
     pub fn targets_change(
@@ -334,14 +360,7 @@ impl Store {
                 desired.retain(|item| !components.contains(item));
             }
         }
-        let changed = self.apply(&mut state, desired)?;
-        if changed && add && !skip_docs {
-            self.try_docs(&state, targets);
-        }
-        if changed && !add {
-            self.clear_docs(&state, targets)?;
-        }
-        Ok(())
+        self.apply(&mut state, desired, skip_docs)
     }
 
     pub fn component_change(
@@ -361,14 +380,7 @@ impl Store {
         } else {
             desired.remove(&component);
         }
-        let changed = self.apply(&mut state, desired)?;
-        if changed && let Some(target) = target {
-            self.clear_docs(&state, &[target.into()])?;
-            if !skip_docs {
-                self.try_docs(&state, &[target.into()]);
-            }
-        }
-        Ok(())
+        self.apply(&mut state, desired, skip_docs)
     }
 
     pub fn remove(&self, version: &str) -> Result<()> {
