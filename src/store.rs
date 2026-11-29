@@ -97,7 +97,7 @@ impl Store {
     pub fn state(&self, version: &str) -> Result<State> {
         let root = self.root(version)?;
         let text = fs::read_to_string(root.join(STATE)).with_context(|| format!("Toolchain {version} is not installed; run scoop-install toolchain install {version}"))?;
-        Ok(toml::from_str(&text)?)
+        State::from_toml(&text)
     }
 
     pub fn toolchain_lock(&self, version: &str) -> Result<File> {
@@ -139,7 +139,7 @@ impl Store {
         for entry in fs::read_dir(self.home.join("toolchains"))? {
             let path = entry?.path().join(STATE);
             if path.is_file() {
-                let state: State = toml::from_str(&fs::read_to_string(path)?)?;
+                let state = State::from_toml(&fs::read_to_string(path)?)?;
                 if state.host == self.host {
                     result.push(state);
                 }

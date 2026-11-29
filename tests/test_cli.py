@@ -322,6 +322,25 @@ class InstallerTests(unittest.TestCase):
         self.assertTrue((self.site / "1.0.0/bin.tar.xz").is_file())
 
     @unittest.skipUnless(HOST == "aarch64-apple-darwin", "Apple Silicon iOS distribution")
+    def test_old_installer_state_recovers_ios_from_both_targets(self):
+        self.release("1.0.0", ios=True)
+        self.install()
+        state = self.installed() / ".scoop-install/state.toml"
+        # 0.1.0 serialized the targets and archives, but omitted the host's ios field.
+        saved = state.read_text().replace('ios = "ios"\n', "")
+        self.assertNotIn("ios", tomllib.loads(saved)["manifest"]["hosts"][HOST])
+        state.write_text(saved.replace('base = "ios"', f'base = "base-{DEFAULT}"', 1))
+        self.assertNotIn("ios", self.cli("component", "list").stdout.splitlines())
+        state.write_text(saved)
+        self.requests.clear()
+        self.assertIn("ios", self.cli("component", "list").stdout.splitlines())
+        self.assertEqual(self.requests, [])
+        self.cli("component", "add", "ios", "--skip-docs")
+        self.assertEqual(self.requests, ["/1.0.0/ios.tar.xz"])
+        self.assertEqual(self.state()["manifest"]["hosts"][HOST]["ios"], "ios")
+        self.assertIn("ios (installed)", self.cli("component", "list", "--installed").stdout)
+
+    @unittest.skipUnless(HOST == "aarch64-apple-darwin", "Apple Silicon iOS distribution")
     def test_optional_ios_archive_owns_both_targets(self):
         device, simulator = "aarch64-apple-ios", "aarch64-apple-ios-sim"
         self.release("1.0.0", ios=True)
