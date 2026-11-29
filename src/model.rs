@@ -163,6 +163,28 @@ pub struct State {
 }
 
 impl State {
+    pub(crate) fn from_toml(text: &str) -> Result<Self> {
+        let mut state: Self = toml::from_str(text)?;
+        let manifest = &mut state.manifest;
+        // 0.1.0 kept both target-to-archive references but dropped hosts.<host>.ios.
+        if state.host == "aarch64-apple-darwin"
+            && let Some(host) = manifest.hosts.get_mut(&state.host)
+            && host.ios.is_none()
+            && ["aarch64-apple-ios", "aarch64-apple-ios-sim"]
+                .iter()
+                .all(|&name| {
+                    host.targets.iter().any(|target| target == name)
+                        && manifest
+                            .targets
+                            .get(name)
+                            .is_some_and(|target| target.base == "ios")
+                })
+        {
+            host.ios = Some("ios".into());
+        }
+        Ok(state)
+    }
+
     pub fn targets(&self) -> Vec<String> {
         self.manifest.hosts[&self.host]
             .targets
