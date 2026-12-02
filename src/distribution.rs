@@ -140,8 +140,12 @@ impl Store {
                 (base.join(&format!("versions/{version}.toml"))?, None)
             }
         };
-        let manifest: Manifest =
+        let mut document: toml::Value =
             toml::from_str(&text(&url)?).with_context(|| format!("Parse manifest {url}"))?;
+        crate::model::upgrade_manifest(&mut document)?;
+        let manifest: Manifest = document
+            .try_into()
+            .with_context(|| format!("Parse manifest {url}"))?;
         manifest.validate()?;
         ensure!(
             version == "latest" || version == manifest.version,

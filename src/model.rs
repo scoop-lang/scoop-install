@@ -17,7 +17,7 @@ pub struct Host {
     pub targets: Vec<String>,
     pub bin: String,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub ios: Option<String>,
+    pub ios: Option<Vec<String>>,
     #[serde(default)]
     pub requirements: BTreeMap<String, String>,
 }
@@ -25,6 +25,10 @@ pub struct Host {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Target {
     pub base: String,
+    #[serde(default, rename = "vendor-base")]
+    pub vendor_base: Vec<String>,
+    #[serde(default, rename = "vendor-gui")]
+    pub vendor_gui: Vec<String>,
     pub gui: Option<String>,
     pub native: Option<String>,
     #[serde(default)]
@@ -38,7 +42,9 @@ pub struct Manifest {
     pub version: String,
     pub revision: String,
     pub sources: String,
-    pub vendor: String,
+    pub tools: String,
+    #[serde(rename = "vendor-llvm")]
+    pub vendor_llvm: Option<String>,
     pub hosts: BTreeMap<String, Host>,
     pub targets: BTreeMap<String, Target>,
     pub archives: BTreeMap<String, Archive>,
@@ -58,7 +64,7 @@ pub fn valid_name(value: &str) -> Result<()> {
 impl Manifest {
     pub fn validate(&self) -> Result<()> {
         ensure!(
-            self.schema == 1,
+            self.schema == 2,
             "Unsupported manifest schema {}",
             self.schema
         );
@@ -66,7 +72,8 @@ impl Manifest {
         valid_name(&self.release)?;
         ensure!(!self.revision.is_empty(), "Manifest has no source revision");
         ensure!(!self.hosts.is_empty(), "Manifest has no hosts");
-        let mut references = BTreeSet::from([self.sources.as_str(), self.vendor.as_str()]);
+        let mut references = BTreeSet::from([self.sources.as_str(), self.tools.as_str()]);
+        references.extend(self.vendor_llvm.as_deref());
         for (name, host) in &self.hosts {
             valid_name(name)?;
             ensure!(
@@ -74,7 +81,13 @@ impl Manifest {
                 "Default target missing for {name}"
             );
             references.insert(&host.bin);
-            references.extend(host.ios.as_deref());
+            for target in host.ios.iter().flatten() {
+                ensure!(
+                    host.targets.contains(target)
+                        && self.targets.get(target).is_some_and(|t| t.gui.is_some()),
+                    "Missing iOS libraries for {target}"
+                );
+            }
             for target in &host.targets {
                 ensure!(self.targets.contains_key(target), "Missing target {target}");
             }
@@ -82,6 +95,13 @@ impl Manifest {
         for (name, target) in &self.targets {
             valid_name(name)?;
             references.insert(&target.base);
+            references.extend(
+                target
+                    .vendor_base
+                    .iter()
+                    .chain(&target.vendor_gui)
+                    .map(String::as_str),
+            );
             references.extend(target.gui.as_deref());
             references.extend(target.native.as_deref());
         }
@@ -116,41 +136,224 @@ impl Manifest {
         );
         Ok(&self.targets[name])
     }
+}
 
-    pub fn target_components(&self, host: &str, name: &str, gui: bool) -> Result<BTreeSet<String>> {
-        let target = self.target(host, name)?;
-        let mut components = BTreeSet::from([target.base.clone()]);
-        components.extend(target.native.clone());
-        if gui && self.host(host)?.ios.as_ref() != Some(&target.base) {
-            components.insert(target.gui.clone().ok_or_else(|| {
-                anyhow::anyhow!("Target {name} has no GUI component in {}", self.version)
-            })?);
+// Older published releases embedded tools in bin and bundled both iOS targets.
+pub fn upgrade_manifest(document: &mut toml::Value) -> Result<bool> {
+    if document.get("schema").and_then(toml::Value::as_integer) != Some(1) {
+        return Ok(false);
+    }
+    let table = document
+        .as_table_mut()
+        .ok_or_else(|| anyhow::anyhow!("Expected manifest table"))?;
+    let vendor = table
+        .remove("vendor")
+        .ok_or_else(|| anyhow::anyhow!("Missing vendor archive"))?;
+    table.insert("vendor-llvm".into(), vendor);
+    table.insert(
+        "tools".into(),
+        table
+            .get("sources")
+            .cloned()
+            .ok_or_else(|| anyhow::anyhow!("Missing sources archive"))?,
+    );
+    let targets = table
+        .get_mut("targets")
+        .and_then(toml::Value::as_table_mut)
+        .ok_or_else(|| anyhow::anyhow!("Missing targets"))?;
+    let mut ios = vec![];
+    for (name, entry) in targets.iter_mut() {
+        if entry.get("base").and_then(toml::Value::as_str) == Some("ios") {
+            entry["gui"] = "ios".into();
+            ios.push(name.clone());
         }
-        Ok(components)
+    }
+    let hosts = table
+        .get_mut("hosts")
+        .and_then(toml::Value::as_table_mut)
+        .ok_or_else(|| anyhow::anyhow!("Missing hosts"))?;
+    for (_, entry) in hosts.iter_mut() {
+        let offered = entry.get("targets").and_then(toml::Value::as_array);
+        if !ios.is_empty()
+            && ios.iter().all(|name| {
+                offered.is_some_and(|targets| targets.iter().any(|t| t.as_str() == Some(name)))
+            })
+        {
+            entry["ios"] = toml::Value::try_from(&ios)?;
+        } else if let Some(host) = entry.as_table_mut() {
+            host.remove("ios");
+        }
+    }
+    table.insert("schema".into(), 2.into());
+    Ok(true)
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
+#[serde(default, rename_all = "kebab-case")]
+pub struct Selection {
+    pub targets: BTreeSet<String>,
+    pub gui: BTreeSet<String>,
+    pub vendor_base: BTreeSet<String>,
+    pub vendor_gui: BTreeSet<String>,
+    pub vendor: bool,
+    pub ios: bool,
+}
+
+fn select(set: &mut BTreeSet<String>, value: &str, add: bool) {
+    if add {
+        set.insert(value.into());
+    } else {
+        set.remove(value);
+    }
+}
+
+impl Selection {
+    pub fn include(&mut self, other: Self) {
+        self.targets.extend(other.targets);
+        self.gui.extend(other.gui);
+        self.vendor_base.extend(other.vendor_base);
+        self.vendor_gui.extend(other.vendor_gui);
+        self.vendor |= other.vendor;
+        self.ios |= other.ios;
     }
 
-    pub fn component(&self, host: &str, name: &str, target: Option<&str>) -> Result<String> {
-        match name {
-            "sources" if target.is_none() => Ok(self.sources.clone()),
-            "vendor" if target.is_none() => Ok(self.vendor.clone()),
-            "ios" if target.is_none() => self.host(host)?.ios.clone().ok_or_else(|| {
-                anyhow::anyhow!("Release {} has no iOS component for {host}", self.version)
-            }),
-            "gui" => {
-                let name =
-                    target.ok_or_else(|| anyhow::anyhow!("GUI requires --target <target>"))?;
-                let target = self.target(host, name)?;
+    fn ios_targets<'a>(&self, manifest: &'a Manifest, host: &str) -> Result<&'a [String]> {
+        if self.ios {
+            manifest.host(host)?.ios.as_deref().ok_or_else(|| {
+                anyhow::anyhow!(
+                    "Release {} has no iOS component for {host}",
+                    manifest.version
+                )
+            })
+        } else {
+            Ok(&[])
+        }
+    }
+
+    fn separate_ios(&mut self, manifest: &Manifest, host: &str, name: &str) -> Result<()> {
+        let grouped = self.ios_targets(manifest, host)?;
+        if grouped.iter().any(|target| target == name) {
+            self.targets.extend(grouped.iter().cloned());
+            self.gui.extend(grouped.iter().cloned());
+            self.ios = false;
+        }
+        Ok(())
+    }
+
+    pub fn target(&mut self, manifest: &Manifest, host: &str, name: &str, add: bool) -> Result<()> {
+        manifest.target(host, name)?;
+        if !add {
+            self.separate_ios(manifest, host, name)?;
+            self.gui.remove(name);
+            self.vendor_base.remove(name);
+            self.vendor_gui.remove(name);
+        }
+        select(&mut self.targets, name, add);
+        Ok(())
+    }
+
+    pub fn component(
+        &mut self,
+        manifest: &Manifest,
+        host: &str,
+        component: &str,
+        target: Option<&str>,
+        add: bool,
+    ) -> Result<()> {
+        match (component, target) {
+            ("sources" | "tools", None) => {
+                ensure!(add, "{component} is required and cannot be removed")
+            }
+            ("vendor", None) => self.vendor = add,
+            ("ios", None) => {
                 ensure!(
-                    self.host(host)?.ios.as_ref() != Some(&target.base),
-                    "GUI libraries for {name} are included in the ios component; manage it with scoop-install component add/remove ios"
+                    manifest.host(host)?.ios.is_some(),
+                    "Release {} has no iOS component for {host}",
+                    manifest.version
                 );
+                self.ios = add;
+            }
+            ("gui" | "vendor-base" | "vendor-gui", Some(name)) => {
+                let target = manifest.target(host, name)?;
+                match component {
+                    "gui" => {
+                        ensure!(target.gui.is_some(), "Target {name} has no GUI component");
+                        if add {
+                            self.targets.insert(name.into());
+                        } else {
+                            self.separate_ios(manifest, host, name)?;
+                        }
+                        select(&mut self.gui, name, add);
+                    }
+                    "vendor-base" => {
+                        ensure!(
+                            !target.vendor_base.is_empty(),
+                            "Target {name} has no base source component"
+                        );
+                        select(&mut self.vendor_base, name, add);
+                    }
+                    _ => {
+                        ensure!(
+                            !target.vendor_gui.is_empty(),
+                            "Target {name} has no GUI source component"
+                        );
+                        select(&mut self.vendor_gui, name, add);
+                    }
+                }
+            }
+            _ => bail!(
+                "Expected tools, sources, vendor, ios, or gui/vendor-base/vendor-gui with --target"
+            ),
+        }
+        Ok(())
+    }
+
+    pub fn archives(&self, manifest: &Manifest, host: &str) -> Result<BTreeSet<String>> {
+        let mut result = BTreeSet::from([
+            manifest.host(host)?.bin.clone(),
+            manifest.tools.clone(),
+            manifest.sources.clone(),
+        ]);
+        let ios = self.ios_targets(manifest, host)?;
+        for name in self.targets.iter().chain(ios) {
+            let target = manifest.target(host, name)?;
+            result.insert(target.base.clone());
+            result.extend(target.native.clone());
+            if self.vendor {
+                result.extend(target.vendor_base.iter().cloned());
+            }
+        }
+        for name in self.gui.iter().chain(ios) {
+            let target = manifest.target(host, name)?;
+            result.insert(
                 target
                     .gui
                     .clone()
-                    .ok_or_else(|| anyhow::anyhow!("Target {name} has no GUI component"))
+                    .ok_or_else(|| anyhow::anyhow!("Target {name} has no GUI component"))?,
+            );
+            if self.vendor {
+                result.extend(target.vendor_gui.iter().cloned());
             }
-            _ => bail!("Expected sources, vendor, ios, or gui with --target"),
         }
+        for (names, gui) in [(&self.vendor_base, false), (&self.vendor_gui, true)] {
+            for name in names {
+                let target = manifest.target(host, name)?;
+                let sources = if gui {
+                    &target.vendor_gui
+                } else {
+                    &target.vendor_base
+                };
+                ensure!(
+                    !sources.is_empty(),
+                    "Target {name} lacks selected vendor sources"
+                );
+                result.extend(sources.iter().cloned());
+            }
+        }
+        if self.vendor {
+            result.extend(manifest.vendor_llvm.clone());
+        }
+        Ok(result)
     }
 }
 
@@ -160,27 +363,44 @@ pub struct State {
     pub manifest_url: String,
     pub manifest: Manifest,
     pub components: BTreeSet<String>,
+    #[serde(default)]
+    pub selection: Selection,
 }
 
 impl State {
     pub(crate) fn from_toml(text: &str) -> Result<Self> {
-        let mut state: Self = toml::from_str(text)?;
-        let manifest = &mut state.manifest;
-        // 0.1.0 kept both target-to-archive references but dropped hosts.<host>.ios.
-        if state.host == "aarch64-apple-darwin"
-            && let Some(host) = manifest.hosts.get_mut(&state.host)
-            && host.ios.is_none()
-            && ["aarch64-apple-ios", "aarch64-apple-ios-sim"]
-                .iter()
-                .all(|&name| {
-                    host.targets.iter().any(|target| target == name)
-                        && manifest
-                            .targets
-                            .get(name)
-                            .is_some_and(|target| target.base == "ios")
-                })
-        {
-            host.ios = Some("ios".into());
+        let mut document: toml::Value = toml::from_str(text)?;
+        let old = upgrade_manifest(
+            document
+                .get_mut("manifest")
+                .ok_or_else(|| anyhow::anyhow!("Missing installed manifest"))?,
+        )?;
+        let mut state: Self = document.try_into()?;
+        if old {
+            let host = state.manifest.host(&state.host)?;
+            state.selection.vendor = state
+                .manifest
+                .vendor_llvm
+                .as_ref()
+                .is_some_and(|a| state.components.contains(a));
+            for name in &host.targets {
+                let t = &state.manifest.targets[name];
+                if host
+                    .ios
+                    .as_ref()
+                    .is_some_and(|targets| targets.contains(name))
+                {
+                    state.selection.ios |= state.components.contains(&t.base);
+                } else if state.components.contains(&t.base) {
+                    state.selection.targets.insert(name.clone());
+                    if t.gui
+                        .as_ref()
+                        .is_some_and(|gui| state.components.contains(gui))
+                    {
+                        state.selection.gui.insert(name.clone());
+                    }
+                }
+            }
         }
         Ok(state)
     }
@@ -192,30 +412,5 @@ impl State {
             .filter(|name| self.components.contains(&self.manifest.targets[*name].base))
             .cloned()
             .collect()
-    }
-
-    pub fn validate_selection(&self, components: &BTreeSet<String>) -> Result<()> {
-        ensure!(
-            components.contains(&self.manifest.host(&self.host)?.bin),
-            "Host tools cannot be removed"
-        );
-        ensure!(
-            components.contains(&self.manifest.sources),
-            "Sources include required FFI headers and cannot be removed"
-        );
-        for target in self.manifest.targets.values() {
-            if components.contains(&target.base) {
-                if let Some(native) = &target.native {
-                    ensure!(
-                        components.contains(native),
-                        "{} requires {native}",
-                        target.base
-                    );
-                }
-            } else if let Some(gui) = &target.gui {
-                ensure!(!components.contains(gui), "{gui} requires {}", target.base);
-            }
-        }
-        Ok(())
     }
 }
