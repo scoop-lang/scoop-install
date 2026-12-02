@@ -1,5 +1,8 @@
 # scoop-install 安装与版本管理设计
 
+本文记录首版安装器设计。当前安装器按 schema 2 保存目标、GUI、iOS 组合和各目标的 vendor 选择，共享归档按这些选择的并集安装。命令及更新规则见[使用说明](../README.md)。
+
+
 日期：2026-11-11。状态：安装、组件操作、更新、代理、项目版本选择、缓存和编辑器接入已实现；平台验证范围与发行产物见 [Scoop 实施记录](https://github.com/scoop-lang/scoop/blob/codex/scoop-install/docs/distribution/IMPLEMENTATION.md)。
 
 ## 1. 已确定的范围

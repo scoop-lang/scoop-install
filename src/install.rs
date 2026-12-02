@@ -7,7 +7,7 @@ use anyhow::{Context, Result, ensure};
 use liblzma::read::XzDecoder;
 use serde::{Deserialize, Serialize};
 
-use crate::model::State;
+use crate::model::{Selection, State};
 use crate::store::{FILES, STATE, Store, lock, write_toml};
 
 #[derive(Default, Deserialize, Serialize)]
@@ -131,6 +131,7 @@ impl Store {
             manifest,
             manifest_url,
             components: BTreeSet::new(),
+            selection: Selection::default(),
         };
         let root = self.root(&state.manifest.version)?;
         let is_new = !root.join(STATE).is_file();
@@ -152,22 +153,28 @@ impl Store {
         } else {
             targets.to_vec()
         };
-        let mut desired = state.components.clone();
-        desired.insert(state.manifest.host(&self.host)?.bin.clone());
-        desired.insert(state.manifest.sources.clone());
-        for target in &selected {
-            desired.extend(state.manifest.target_components(
-                &self.host,
-                target,
-                components.iter().any(|c| c == "gui"),
-            )?);
-        }
-        for component in components {
-            if component != "gui" {
-                desired.insert(state.manifest.component(&self.host, component, None)?);
+        let mut selection = state.selection.clone();
+        if is_new || !targets.is_empty() {
+            for target in &selected {
+                selection.target(&state.manifest, &self.host, target, true)?;
             }
         }
-        let affected = self.apply(&mut state, desired)?;
+        for component in components {
+            if matches!(component.as_str(), "gui" | "vendor-base" | "vendor-gui") {
+                for target in &selected {
+                    selection.component(
+                        &state.manifest,
+                        &self.host,
+                        component,
+                        Some(target),
+                        true,
+                    )?;
+                }
+            } else {
+                selection.component(&state.manifest, &self.host, component, None, true)?;
+            }
+        }
+        let affected = self.apply(&mut state, selection)?;
         self.proxies(&root)?;
         self.refresh_docs(&state, affected, skip_docs)?;
         self.set_default(&state.manifest.version, true)?;
@@ -187,6 +194,7 @@ impl Store {
             manifest,
             manifest_url,
             components: BTreeSet::new(),
+            selection: Selection::default(),
         };
         let root = self.root(&state.manifest.version)?;
         if root.join(STATE).is_file() {
@@ -198,42 +206,25 @@ impl Store {
             );
             state = installed;
         }
-        let targets = old.targets();
-        let mut desired = state.components.clone();
-        desired.insert(state.manifest.host(&self.host)?.bin.clone());
-        desired.insert(state.manifest.sources.clone());
-        if old.components.contains(&old.manifest.vendor) {
-            desired.insert(state.manifest.vendor.clone());
-        }
-        if old
-            .manifest
-            .host(&self.host)?
-            .ios
-            .as_ref()
-            .is_some_and(|ios| old.components.contains(ios))
-        {
-            desired.insert(state.manifest.component(&self.host, "ios", None)?);
-        }
-        for target in &targets {
-            let gui = old.manifest.targets[target]
-                .gui
-                .as_ref()
-                .is_some_and(|gui| old.components.contains(gui));
-            desired.extend(state.manifest.target_components(&self.host, target, gui)?);
-        }
-        let affected = self.apply(&mut state, desired)?;
+        let mut selection = state.selection.clone();
+        selection.include(old.selection);
+        let affected = self.apply(&mut state, selection)?;
         self.proxies(&root)?;
         self.refresh_docs(&state, affected, skip_docs)?;
         self.set_default(&state.manifest.version, false)
     }
 
-    fn apply(&self, state: &mut State, desired: BTreeSet<String>) -> Result<Vec<String>> {
-        state.validate_selection(&desired)?;
+    fn apply(&self, state: &mut State, selection: Selection) -> Result<Vec<String>> {
+        let desired = selection.archives(&state.manifest, &self.host)?;
         let root = self.root(&state.manifest.version)?;
         let is_new = !root.join(STATE).is_file();
         let added: Vec<_> = desired.difference(&state.components).cloned().collect();
         let removed: Vec<_> = state.components.difference(&desired).cloned().collect();
         if added.is_empty() && removed.is_empty() {
+            if state.selection != selection {
+                state.selection = selection;
+                write_toml(&root.join(STATE), state)?;
+            }
             println!("Toolchain {} is already installed", state.manifest.version);
             return Ok(Vec::new());
         }
@@ -280,6 +271,7 @@ impl Store {
         }
         let mut next = state.clone();
         next.components = desired;
+        next.selection = selection;
         if is_new {
             ensure!(
                 !root.exists(),
@@ -358,22 +350,11 @@ impl Store {
     ) -> Result<()> {
         let _guard = self.toolchain_lock(version)?;
         let mut state = self.state(version)?;
-        let mut desired = state.components.clone();
+        let mut selection = state.selection.clone();
         for target in targets {
-            let selection = state.manifest.target(&self.host, target)?;
-            let mut components = state
-                .manifest
-                .target_components(&self.host, target, false)?;
-            if !add {
-                components.extend(selection.gui.clone());
-            }
-            if add {
-                desired.extend(components);
-            } else {
-                desired.retain(|item| !components.contains(item));
-            }
+            selection.target(&state.manifest, &self.host, target, add)?;
         }
-        let affected = self.apply(&mut state, desired)?;
+        let affected = self.apply(&mut state, selection)?;
         self.refresh_docs(&state, affected, skip_docs)
     }
 
@@ -387,14 +368,9 @@ impl Store {
     ) -> Result<()> {
         let _guard = self.toolchain_lock(version)?;
         let mut state = self.state(version)?;
-        let component = state.manifest.component(&self.host, name, target)?;
-        let mut desired = state.components.clone();
-        if add {
-            desired.insert(component);
-        } else {
-            desired.remove(&component);
-        }
-        let affected = self.apply(&mut state, desired)?;
+        let mut selection = state.selection.clone();
+        selection.component(&state.manifest, &self.host, name, target, add)?;
+        let affected = self.apply(&mut state, selection)?;
         self.refresh_docs(&state, affected, skip_docs)
     }
 

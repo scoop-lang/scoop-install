@@ -248,21 +248,40 @@ impl Cli {
                 installed,
             }) => {
                 let state = store.state(&selection.version(&store)?)?;
+                let selection = &state.selection;
                 let mut names = vec![
-                    ("sources".into(), state.manifest.sources.clone()),
-                    ("vendor".into(), state.manifest.vendor.clone()),
+                    ("tools".into(), true),
+                    ("sources".into(), true),
+                    ("vendor".into(), selection.vendor),
                 ];
                 let host = state.manifest.host(&store.host)?;
-                if let Some(ios) = &host.ios {
-                    names.push(("ios".into(), ios.clone()));
+                if host.ios.is_some() {
+                    names.push(("ios".into(), selection.ios));
                 }
-                for target in &host.targets {
-                    if let Some(gui) = &state.manifest.targets[target].gui {
-                        names.push((format!("gui --target {target}"), gui.clone()));
+                for name in &host.targets {
+                    let target = &state.manifest.targets[name];
+                    let gui = target
+                        .gui
+                        .as_ref()
+                        .is_some_and(|id| state.components.contains(id));
+                    if target.gui.is_some() {
+                        names.push((format!("gui --target {name}"), gui));
+                    }
+                    if !target.vendor_base.is_empty() {
+                        names.push((
+                            format!("vendor-base --target {name}"),
+                            selection.vendor_base.contains(name)
+                                || selection.vendor && state.components.contains(&target.base),
+                        ));
+                    }
+                    if !target.vendor_gui.is_empty() {
+                        names.push((
+                            format!("vendor-gui --target {name}"),
+                            selection.vendor_gui.contains(name) || selection.vendor && gui,
+                        ));
                     }
                 }
-                for (name, component) in names {
-                    let present = state.components.contains(&component);
+                for (name, present) in names {
                     if !installed || present {
                         println!("{name}{}", if present { " (installed)" } else { "" });
                     }
