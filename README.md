@@ -61,4 +61,19 @@ cargo build --release
 
 依赖通知嵌入程序并随安装写入 `share/licenses/scoop-install/`；更新 Cargo.lock 后执行 `python3 tools/update_notices.py`。自身二进制发行使用本仓库的 workflow；Scoop 仓库负责工具链组件和 manifest，官网负责 bootstrap。
 
+## 安装器发布
+
+推送 `v*` tag 触发 `.github/workflows/release.yml`；tag 必须与 `Cargo.toml` 的安装器版本一致，例如 `version = "0.4.0"` 对应 `v0.4.0`。发布复用四平台 CI，完成格式检查、lint、CLI 测试和对应 Rust target 的 release 构建；Windows 使用固定版本、校验 SHA-256 的 LLVM-MinGW 构建 `x86_64-pc-windows-gnullvm`。
+
+在仓库的 **Settings → Secrets and variables → Actions** 配置以下值。
+
+| 类型 | 名称 | 内容 |
+| --- | --- | --- |
+| Variable | `R2_ACCOUNT_ID` | Cloudflare Account ID |
+| Variable | `R2_BUCKET_NAME` | `scoop-releases` |
+| Secret | `R2_ACCESS_KEY_ID` | R2 S3 API Access Key ID |
+| Secret | `R2_SECRET_ACCESS_KEY` | R2 S3 API Secret Access Key |
+
+R2 凭据需要对 `scoop-releases` bucket 的对象读写权限。配置为空或仍以 `PLACEHOLDER` 开头时，上传步骤会明确报错。发布通过 R2 的 S3 API 上传到 `s3://scoop-releases/installers/<去掉 v 的版本>/`，保持上述四个二进制文件名，全部上传成功后再上传 `SHA256SUMS`；相同文件也上传到 GitHub Releases。重新运行失败的发布可重试上传。
+
 [完整设计](docs/DESIGN.md) · [Scoop 打包设计](https://github.com/scoop-lang/scoop/blob/main/docs/distribution/PACKAGING-DESIGN.md) · [发行索引](https://github.com/scoop-lang/scoop/blob/main/docs/distribution/MANIFEST.md)
