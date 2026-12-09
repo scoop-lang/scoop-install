@@ -1,7 +1,12 @@
 # scoop-install 安装与版本管理设计
 
-本文记录首版安装器设计。当前安装器按 schema 2 保存目标、GUI、iOS 组合和各目标的 vendor 选择，共享归档按这些选择的并集安装。命令及更新规则见[使用说明](../README.md)。
+发行清单 schema 3 的选择规则如下。其后各节记录首版及 schema 2 的历史设计。命令及更新规则见[使用说明](../README.md)。
 
+## 当前发行清单 schema 3
+
+宿主通过 `toolchain` 选择一个归档。默认安装再选择 `default-target` 的 `target` 归档；每个目标包包含 runtime、四个系统 Cone、离线文档、该目标自带的 SDK 和可用的 profiling 变体。可用目标由当前宿主的 `targets` 列出。Apple 的 `ios` 同时选择真机和模拟器两个目标。独立的 `tooling` 组件随用户选择增删。升级保留已选目标及 tooling。schema 1／2 的旧选择转换为同一目标的完整包，旧安装中的共享工具保留为 tooling。
+
+## 首版设计
 
 日期：2026-11-11。状态：安装、组件操作、更新、代理、项目版本选择、缓存和编辑器接入已实现；平台验证范围与发行产物见 [Scoop 实施记录](https://github.com/scoop-lang/scoop/blob/codex/scoop-install/docs/distribution/IMPLEMENTATION.md)。
 
@@ -15,7 +20,7 @@
 
 源码分为两种全局组件：`sources` 包含 Scoop 自己的 Cone 及胶水，默认安装以支持 LSP 源码导航；`vendor` 包含上游源码及构建补丁，按需安装。包内容和生产侧下载目录的详细合同见 [Scoop 打包设计](https://github.com/scoop-lang/scoop/blob/codex/scoop-install/docs/distribution/PACKAGING-DESIGN.md)。
 
-## 2. 版本、宿主、target 与组件
+## 2. 历史发行的版本、宿主、target 与组件
 
 一套 toolchain 由发行版本和宿主确定。target 指生成程序所用的完整目标身份，component 指实际下载和安装的资源包。
 

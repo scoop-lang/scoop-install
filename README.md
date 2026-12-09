@@ -2,25 +2,22 @@
 
 Scoop 工具链、target 与可选组件的独立安装和版本管理程序。源码仓库为 [scoop-lang/scoop-install](https://github.com/scoop-lang/scoop-install)，不依赖 Scoop 编译器、LLVM 或 Python 运行。
 
-安装器 `0.3.0` 使用以下 R2 发布路径。
+安装器 `0.4.0` 使用以下 R2 发布路径。
 
-- [Apple Silicon macOS](https://release.scoop-lang.org/installers/0.3.0/scoop-install-aarch64-apple-darwin)
-- [x86-64 GNU/Linux](https://release.scoop-lang.org/installers/0.3.0/scoop-install-x86_64-unknown-linux-gnu)
-- [ARM64 GNU/Linux](https://release.scoop-lang.org/installers/0.3.0/scoop-install-aarch64-unknown-linux-gnu)
-- [x64 Windows](https://release.scoop-lang.org/installers/0.3.0/scoop-install-x86_64-pc-windows-gnullvm.exe)
+- [Apple Silicon macOS](https://release.scoop-lang.org/installers/0.4.0/scoop-install-aarch64-apple-darwin)
+- [x86-64 GNU/Linux](https://release.scoop-lang.org/installers/0.4.0/scoop-install-x86_64-unknown-linux-gnu)
+- [ARM64 GNU/Linux](https://release.scoop-lang.org/installers/0.4.0/scoop-install-aarch64-unknown-linux-gnu)
+- [x64 Windows](https://release.scoop-lang.org/installers/0.4.0/scoop-install-x86_64-pc-windows-gnullvm.exe)
 
-[SHA256SUMS](https://release.scoop-lang.org/installers/0.3.0/SHA256SUMS) 提供校验值。将文件命名为 `scoop-install`（Windows 为 `scoop-install.exe`），macOS／Linux 执行 `chmod +x scoop-install`。第一次可用 `./scoop-install toolchain install latest` 安装；之后将管理目录的 `bin` 加入 PATH。安装器版本与 Scoop 工具链版本独立管理。
+[SHA256SUMS](https://release.scoop-lang.org/installers/0.4.0/SHA256SUMS) 提供校验值。将文件命名为 `scoop-install`（Windows 为 `scoop-install.exe`），macOS／Linux 执行 `chmod +x scoop-install`。第一次可用 `./scoop-install toolchain install latest` 安装；之后将管理目录的 `bin` 加入 PATH。安装器版本与 Scoop 工具链版本独立管理。
 
-以下目标选择示例适用于 macOS：
+支持 schema 3 的安装器在 macOS 上使用以下命令。
 
 ```sh
 scoop-install toolchain install latest
 scoop-install toolchain install 0.0.0-dev.20261111 --target x86_64-apple-darwin
 scoop-install target add aarch64-apple-darwin
-scoop-install component add gui --target aarch64-apple-darwin
-scoop-install component add vendor
-scoop-install component add vendor-base --target aarch64-apple-ios
-scoop-install component add vendor-gui --target aarch64-apple-ios
+scoop-install component add tooling
 scoop-install component add ios
 scoop-install default 0.0.0-dev.20261111
 scoop-install run 0.0.0-dev.20261111 scoop --version
@@ -28,7 +25,7 @@ scoop-install update
 scoop-install show
 ```
 
-不指定 target 时只装宿主默认目标；显式 `--target` 列表取代默认列表。默认包含宿主命令、共享 tools（VSIX 与编程 skill）、所选目标 base、sources 和所需 native，GUI／vendor 按需安装。Windows 主驱动代理名为 `sco.exe`。将 `~/.scoop/bin`（Windows 的 `%USERPROFILE%\.scoop\bin`）加入 PATH 后，通过代理运行实际工具链。
+不指定 target 时只装宿主默认目标；显式 `--target` 列表取代默认列表。schema 3 默认下载一个宿主工具链和所选目标包。每个目标包含四个系统库、runtime、文档、随附 SDK 及可用的 profiling 变体。共享 tooling（VSIX 与编程 skill）可独立增删。Windows 的三个 x64 ABI 共用一个宿主工具链。Windows 主驱动代理名为 `sco.exe`。将 `~/.scoop/bin`（Windows 的 `%USERPROFILE%\.scoop\bin`）加入 PATH 后，通过代理运行实际工具链。
 
 版本选择优先级为命令行 `+<version>`、`SCOOP_TOOLCHAIN`、最近的 `scoop-toolchain.toml`、全局 default。缺少版本或项目要求的 target 时显示安装命令，不隐式下载。项目配置示例：
 
@@ -38,11 +35,11 @@ version = "0.0.0-dev.20261111"
 targets = ["aarch64-apple-darwin"]
 ```
 
-Apple Silicon macOS 的发行清单提供 `ios` 时，可以用 `component add ios` 一次安装 arm64 iPhone/iPad 真机和模拟器的基础库、UI 与运行时，也可以在首次安装时传 `--component ios`。两个 iOS target 各有自己的 base 和 GUI 归档，可以分别安装。撤销成组选择使用 `component remove ios`。
+Apple Silicon 宿主可用 `component add ios` 一起安装设备与模拟器两个目标。也可用 `target add` 单独选择。旧版 schema 1／2 发行继续按其清单安装和更新。
 
-`target list --installed`、`component list --installed` 查询所选版本；`--toolchain <version>` 显式选择。`target remove <target>` 一起删除该目标的 GUI 和 native；`component remove gui --target <target>` 只删除 GUI；`component remove vendor` 撤销整组源码选择。多个目标共享的 vendor 归档会保留到最后一个选择被移除。删除当前默认 toolchain 前先选择另一版本。sources 目前还提供必需的 FFI 头，不能单独删除。
+`target list --installed`、`component list --installed` 查询所选版本；`--toolchain <version>` 显式选择。`target remove <target>` 删除目标的四库、runtime、SDK 和文档。`component remove tooling` 单独移除 skill 和 VSIX。删除当前默认 toolchain 前先选择另一版本。
 
-首次安装可用 `--skip-docs` 跳过 API 文档，后续用 `scoop-install docs --toolchain <version>` 重试。文档失败保留已装工具链并显示重试命令；下载、摘要检查或解包失败不会激活不完整工具链。更新一次准备所选 targets、GUI 和 vendor，成功后切换 default，保留旧版本供显式删除。
+每个目标包自带离线 API 文档。首次安装可用 `--skip-docs` 跳过顶层索引生成，后续用 `scoop-install docs --toolchain <version>` 重试。文档失败保留已装工具链并显示重试命令；下载、摘要检查或解包失败不会激活不完整工具链。更新保留所选目标及 tooling，成功后切换 default，保留旧版本供显式删除。
 
 HTTP(S) 索引和组件归档下载遇到网络错误、超时、HTTP 408／429／5xx 或归档不完整时，最多尝试 4 次，重试前依次等待 1、2、4 秒。每次重试从头下载，失败的临时文件会清理；404 等永久错误、本地文件错误及 SHA-256 校验失败直接报错。连接和单次网络读取的超时为 30 秒。
 
@@ -64,4 +61,4 @@ cargo build --release
 
 依赖通知嵌入程序并随安装写入 `share/licenses/scoop-install/`；更新 Cargo.lock 后执行 `python3 tools/update_notices.py`。自身二进制发行使用本仓库的 workflow；Scoop 仓库负责工具链组件和 manifest，官网负责 bootstrap。
 
-[完整设计](docs/DESIGN.md) · [Scoop 打包设计](https://github.com/scoop-lang/scoop/blob/main/docs/distribution/PACKAGING-DESIGN.md) · [索引 schema 2](https://github.com/scoop-lang/scoop/blob/main/docs/distribution/MANIFEST.md)
+[完整设计](docs/DESIGN.md) · [Scoop 打包设计](https://github.com/scoop-lang/scoop/blob/main/docs/distribution/PACKAGING-DESIGN.md) · [发行索引](https://github.com/scoop-lang/scoop/blob/main/docs/distribution/MANIFEST.md)

@@ -306,6 +306,69 @@ class InstallerTests(unittest.TestCase):
             check=False,
         )
 
+    def bundled_release(self, version):
+        ids = ["toolchain-" + HOST, "tooling", "target-" + DEFAULT, "target-" + ALTERNATE]
+        entries = [
+            {f"bin/{DRIVER}": self.tool.read_bytes(), "VERSION": version.encode()},
+            {"tooling/skill.txt": b"skill"},
+            *(
+                {
+                    f"lib/{target}/scoop.core.slib": b"core",
+                    f"docs/{target}/index.html": b"bundled API",
+                }
+                for target in (DEFAULT, ALTERNATE)
+            ),
+        ]
+        lines = [
+            "schema = 3",
+            f'version = "{version}"',
+            f'release = "{version}"',
+            'revision = "new"',
+            'tooling = "tooling"',
+            f'[hosts."{HOST}"]',
+            f'toolchain = "{ids[0]}"',
+            f'default-target = "{DEFAULT}"',
+            f'targets = ["{DEFAULT}", "{ALTERNATE}"]',
+        ]
+        for target in (DEFAULT, ALTERNATE):
+            lines.extend([f'[targets."{target}"]', f'target = "target-{target}"'])
+        for name, files in zip(ids, entries, strict=True):
+            archive = self.archive(version, name, files)
+            lines += [
+                f'[archives."{name}"]',
+                *(f"{key} = {json.dumps(value)}" for key, value in archive.items()),
+            ]
+        (self.site / "versions" / f"{version}.toml").write_text("\n".join(lines) + "\n")
+
+    def test_bundled_targets_and_independent_tooling(self):
+        v = "3.0.0"
+        self.bundled_release(v)
+        self.install(v)
+        self.assertFalse((self.installed(v) / "docs/index.html").exists())
+        self.assertTrue((self.installed(v) / "docs" / DEFAULT / "index.html").is_file())
+        self.assertEqual(
+            set(self.state(v)["components"]), {"toolchain-" + HOST, "target-" + DEFAULT}
+        )
+        self.cli("component", "add", "tooling")
+        self.cli("target", "add", ALTERNATE)
+        self.cli("component", "remove", "tooling")
+        self.cli("target", "remove", DEFAULT)
+        root = self.installed(v)
+        self.assertFalse((root / "tooling/skill.txt").exists())
+        self.assertFalse((root / "docs" / DEFAULT / "index.html").exists())
+        self.assertEqual((root / "docs" / ALTERNATE / "index.html").read_bytes(), b"bundled API")
+        self.assertIn(ALTERNATE, (root / "docs/index.html").read_text())
+        self.assertEqual(self.requests.count(f"/{v}/toolchain-{HOST}.tar.xz"), 1)
+
+    def test_update_converts_legacy_selections_to_complete_targets(self):
+        self.install("1.0.0", "--target", ALTERNATE, "--component", "gui")
+        self.bundled_release("3.0.0")
+        self.cli("update", "3.0.0")
+        self.assertEqual(
+            set(self.state("3.0.0")["components"]),
+            {"toolchain-" + HOST, "tooling", "target-" + ALTERNATE},
+        )
+
     def test_explicit_target_replaces_default_and_reuses_installed_components(self):
         self.install("1.0.0", "--target", ALTERNATE)
         self.assertFalse((self.installed() / "lib" / DEFAULT).exists())
