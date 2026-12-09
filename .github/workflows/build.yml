@@ -4,8 +4,11 @@ on:
   pull_request:
   push:
     branches: [main]
-    tags: ['v*']
+  workflow_call:
   workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
   build:
@@ -26,17 +29,37 @@ jobs:
             host: x86_64-pc-windows-gnullvm
             suffix: '.exe'
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
     defaults:
       run:
         shell: bash
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
+          targets: ${{ matrix.host }}
       - uses: actions/setup-python@v7
         with:
           python-version: '3.13'
+      - name: Install LLVM-MinGW for the Windows target
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $archive = Join-Path $env:RUNNER_TEMP 'llvm-mingw.zip'
+          $destination = Join-Path $env:RUNNER_TEMP 'llvm-mingw'
+          curl.exe --fail --location --retry 3 --output $archive 'https://github.com/mstorsjo/llvm-mingw/releases/download/20261202/llvm-mingw-20261202-ucrt-x86_64.zip'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $expected = '89853ceeae5863c9e69b13576d0da910b586aff5b250a3a4c2951cd71b497158'
+          if ((Get-FileHash $archive -Algorithm SHA256).Hash.ToLowerInvariant() -ne $expected) {
+            throw 'LLVM-MinGW archive SHA-256 mismatch'
+          }
+          Expand-Archive -LiteralPath $archive -DestinationPath $destination
+          (Join-Path $destination 'llvm-mingw-20261202-ucrt-x86_64/bin') >> $env:GITHUB_PATH
+          'CARGO_TARGET_X86_64_PC_WINDOWS_GNULLVM_LINKER=x86_64-w64-mingw32-clang' >> $env:GITHUB_ENV
+          'CC_x86_64_pc_windows_gnullvm=x86_64-w64-mingw32-clang' >> $env:GITHUB_ENV
       - uses: Swatinem/rust-cache@v2
       - name: Prepare temporary directory
         run: |
@@ -47,41 +70,25 @@ jobs:
       - name: Format and lint
         run: |
           cargo fmt --all --check
-          cargo clippy --locked --all-targets -- -D warnings
+          cargo clippy --locked --target "${{ matrix.host }}" --all-targets -- -D warnings
           python -m pip install ruff==0.16.10
           ruff format --check tests tools
           ruff check tests tools
       - name: Test real component downloads and command proxies
+        env:
+          SCOOP_INSTALL_BINARY: ${{ github.workspace }}/target/${{ matrix.host }}/debug/scoop-install${{ matrix.suffix }}
         run: |
-          cargo build --locked
+          cargo build --locked --target "${{ matrix.host }}"
           python -m unittest discover -s tests
       - name: Build standalone installer
         run: |
-          cargo build --locked --release
+          cargo build --locked --release --target "${{ matrix.host }}"
           mkdir -p dist
-          cp "target/release/scoop-install${{ matrix.suffix }}" "dist/scoop-install-${{ matrix.host }}${{ matrix.suffix }}"
+          cp "target/${{ matrix.host }}/release/scoop-install${{ matrix.suffix }}" "dist/scoop-install-${{ matrix.host }}${{ matrix.suffix }}"
+          "dist/scoop-install-${{ matrix.host }}${{ matrix.suffix }}" --version
       - uses: actions/upload-artifact@v7
         with:
           name: scoop-install-${{ matrix.host }}
           path: dist/*
           compression-level: 0
           if-no-files-found: error
-
-  release:
-    if: startsWith(github.ref, 'refs/tags/v')
-    needs: build
-    runs-on: ubuntu-24.04
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/download-artifact@v8
-        with:
-          pattern: scoop-install-*
-          merge-multiple: true
-          path: dist
-      - name: Publish installer binaries
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          RELEASE_TAG: ${{ github.ref_name }}
-        run: gh release create "$RELEASE_TAG" dist/* --verify-tag --generate-notes

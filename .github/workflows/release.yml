@@ -1,0 +1,127 @@
+name: Release installer
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-installer-${{ github.ref_name }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  version:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      prerelease: ${{ steps.version.outputs.prerelease }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Verify the release tag matches Cargo.toml
+        id: version
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          python3 - <<'PY'
+          import os
+          import tomllib
+          from pathlib import Path
+
+          version = tomllib.loads(Path('Cargo.toml').read_text())['package']['version']
+          if os.environ['RELEASE_TAG'] != f'v{version}':
+              raise SystemExit(f'Release tag must match Cargo.toml: v{version}')
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
+              print(f'version={version}', file=output)
+              print(f'prerelease={str("-" in version.split("+")[0]).lower()}', file=output)
+          PY
+
+  build:
+    needs: version
+    uses: ./.github/workflows/build.yml
+
+  publish:
+    needs: [version, build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    env:
+      RELEASE_VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: scoop-install-*
+          merge-multiple: true
+          path: dist
+      - name: Generate and verify checksums for all four installers
+        working-directory: dist
+        run: |
+          installers=(
+            scoop-install-aarch64-apple-darwin
+            scoop-install-x86_64-unknown-linux-gnu
+            scoop-install-aarch64-unknown-linux-gnu
+            scoop-install-x86_64-pc-windows-gnullvm.exe
+          )
+          for installer in "${installers[@]}"; do
+            test -s "$installer"
+          done
+          sha256sum "${installers[@]}" > SHA256SUMS
+          sha256sum --check SHA256SUMS
+      - name: Upload installers to Cloudflare R2
+        working-directory: dist
+        env:
+          R2_ACCOUNT_ID: ${{ vars.R2_ACCOUNT_ID }}
+          R2_BUCKET_NAME: ${{ vars.R2_BUCKET_NAME }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: auto
+          AWS_EC2_METADATA_DISABLED: 'true'
+          AWS_RETRY_MODE: standard
+          AWS_MAX_ATTEMPTS: '4'
+        run: |
+          for name in R2_ACCOUNT_ID R2_BUCKET_NAME AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY; do
+            value="${!name}"
+            if [[ -z "$value" || "$value" == PLACEHOLDER* ]]; then
+              echo "::error::Configure R2_ACCOUNT_ID and R2_BUCKET_NAME repository variables and R2_ACCESS_KEY_ID and R2_SECRET_ACCESS_KEY repository secrets before publishing."
+              exit 1
+            fi
+          done
+          endpoint="https://${R2_ACCOUNT_ID}.r2.cloudflarestorage.com"
+          destination="s3://${R2_BUCKET_NAME}/installers/${RELEASE_VERSION}"
+          for installer in scoop-install-*; do
+            aws s3 cp "$installer" "$destination/$installer" \
+              --endpoint-url "$endpoint" --only-show-errors --no-progress \
+              --content-type application/octet-stream \
+              --cache-control 'public, max-age=31536000, immutable'
+          done
+          # Publish the checksum list only after all four binaries are uploaded.
+          aws s3 cp SHA256SUMS "$destination/SHA256SUMS" \
+            --endpoint-url "$endpoint" --only-show-errors --no-progress \
+            --content-type text/plain \
+            --cache-control 'public, max-age=31536000, immutable'
+          echo "Published installers to $destination/" >> "$GITHUB_STEP_SUMMARY"
+      - name: Publish the same files to GitHub Releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ github.ref_name }}
+          PRERELEASE: ${{ needs.version.outputs.prerelease }}
+        run: |
+          if gh release view "$RELEASE_TAG" > /dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" dist/* --clobber
+          else
+            options=()
+            if [[ "$PRERELEASE" == true ]]; then
+              options+=(--prerelease --latest=false)
+            fi
+            gh release create "$RELEASE_TAG" dist/* --verify-tag --generate-notes "${options[@]}"
+          fi
