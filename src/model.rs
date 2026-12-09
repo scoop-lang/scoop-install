@@ -15,6 +15,7 @@ pub struct Host {
     #[serde(rename = "default-target")]
     pub default_target: String,
     pub targets: Vec<String>,
+    #[serde(alias = "toolchain")]
     pub bin: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ios: Option<Vec<String>>,
@@ -24,6 +25,7 @@ pub struct Host {
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Target {
+    #[serde(alias = "target")]
     pub base: String,
     #[serde(default, rename = "vendor-base")]
     pub vendor_base: Vec<String>,
@@ -41,8 +43,9 @@ pub struct Manifest {
     pub release: String,
     pub version: String,
     pub revision: String,
-    pub sources: String,
-    pub tools: String,
+    pub sources: Option<String>,
+    pub tools: Option<String>,
+    pub tooling: Option<String>,
     #[serde(rename = "vendor-llvm")]
     pub vendor_llvm: Option<String>,
     pub hosts: BTreeMap<String, Host>,
@@ -64,7 +67,7 @@ pub fn valid_name(value: &str) -> Result<()> {
 impl Manifest {
     pub fn validate(&self) -> Result<()> {
         ensure!(
-            self.schema == 2,
+            matches!(self.schema, 2 | 3),
             "Unsupported manifest schema {}",
             self.schema
         );
@@ -72,7 +75,25 @@ impl Manifest {
         valid_name(&self.release)?;
         ensure!(!self.revision.is_empty(), "Manifest has no source revision");
         ensure!(!self.hosts.is_empty(), "Manifest has no hosts");
-        let mut references = BTreeSet::from([self.sources.as_str(), self.tools.as_str()]);
+        let mut references = BTreeSet::new();
+        if self.schema == 3 {
+            references.insert(
+                self.tooling
+                    .as_deref()
+                    .ok_or_else(|| anyhow::anyhow!("Missing tooling archive"))?,
+            );
+        } else {
+            references.insert(
+                self.tools
+                    .as_deref()
+                    .ok_or_else(|| anyhow::anyhow!("Missing tools archive"))?,
+            );
+            references.insert(
+                self.sources
+                    .as_deref()
+                    .ok_or_else(|| anyhow::anyhow!("Missing sources archive"))?,
+            );
+        }
         references.extend(self.vendor_llvm.as_deref());
         for (name, host) in &self.hosts {
             valid_name(name)?;
@@ -84,7 +105,10 @@ impl Manifest {
             for target in host.ios.iter().flatten() {
                 ensure!(
                     host.targets.contains(target)
-                        && self.targets.get(target).is_some_and(|t| t.gui.is_some()),
+                        && self
+                            .targets
+                            .get(target)
+                            .is_some_and(|t| self.schema == 3 || t.gui.is_some()),
                     "Missing iOS libraries for {target}"
                 );
             }
@@ -197,6 +221,7 @@ pub struct Selection {
     pub vendor_gui: BTreeSet<String>,
     pub vendor: bool,
     pub ios: bool,
+    pub tooling: bool,
 }
 
 fn select(set: &mut BTreeSet<String>, value: &str, add: bool) {
@@ -215,6 +240,7 @@ impl Selection {
         self.vendor_gui.extend(other.vendor_gui);
         self.vendor |= other.vendor;
         self.ios |= other.ios;
+        self.tooling |= other.tooling;
     }
 
     fn ios_targets<'a>(&self, manifest: &'a Manifest, host: &str) -> Result<&'a [String]> {
@@ -234,7 +260,9 @@ impl Selection {
         let grouped = self.ios_targets(manifest, host)?;
         if grouped.iter().any(|target| target == name) {
             self.targets.extend(grouped.iter().cloned());
-            self.gui.extend(grouped.iter().cloned());
+            if manifest.schema == 2 {
+                self.gui.extend(grouped.iter().cloned());
+            }
             self.ios = false;
         }
         Ok(())
@@ -260,6 +288,14 @@ impl Selection {
         target: Option<&str>,
         add: bool,
     ) -> Result<()> {
+        if manifest.schema == 3 && component != "ios" {
+            ensure!(
+                component == "tooling" && target.is_none(),
+                "Expected tooling or ios; use target add/remove for target libraries and SDKs"
+            );
+            self.tooling = add;
+            return Ok(());
+        }
         match (component, target) {
             ("sources" | "tools", None) => {
                 ensure!(add, "{component} is required and cannot be removed")
@@ -309,11 +345,18 @@ impl Selection {
     }
 
     pub fn archives(&self, manifest: &Manifest, host: &str) -> Result<BTreeSet<String>> {
-        let mut result = BTreeSet::from([
-            manifest.host(host)?.bin.clone(),
-            manifest.tools.clone(),
-            manifest.sources.clone(),
-        ]);
+        let mut result = BTreeSet::from([manifest.host(host)?.bin.clone()]);
+        if manifest.schema == 3 {
+            if self.tooling {
+                result.extend(manifest.tooling.clone());
+            }
+            for target in self.targets.iter().chain(self.ios_targets(manifest, host)?) {
+                result.insert(manifest.target(host, target)?.base.clone());
+            }
+            return Ok(result);
+        }
+        result.extend(manifest.tools.clone());
+        result.extend(manifest.sources.clone());
         let ios = self.ios_targets(manifest, host)?;
         for name in self.targets.iter().chain(ios) {
             let target = manifest.target(host, name)?;

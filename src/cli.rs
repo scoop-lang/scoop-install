@@ -249,11 +249,15 @@ impl Cli {
             }) => {
                 let state = store.state(&selection.version(&store)?)?;
                 let selection = &state.selection;
-                let mut names = vec![
-                    ("tools".into(), true),
-                    ("sources".into(), true),
-                    ("vendor".into(), selection.vendor),
-                ];
+                let mut names = if state.manifest.schema == 3 {
+                    vec![("tooling".into(), selection.tooling)]
+                } else {
+                    vec![
+                        ("tools".into(), true),
+                        ("sources".into(), true),
+                        ("vendor".into(), selection.vendor),
+                    ]
+                };
                 let host = state.manifest.host(&store.host)?;
                 if host.ios.is_some() {
                     names.push(("ios".into(), selection.ios));

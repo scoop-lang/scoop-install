@@ -207,7 +207,15 @@ impl Store {
             state = installed;
         }
         let mut selection = state.selection.clone();
-        selection.include(old.selection);
+        let mut inherited = old.selection;
+        if state.manifest.schema == 3 && old.manifest.schema < 3 {
+            inherited.tooling = true;
+            inherited.targets.append(&mut inherited.gui);
+            inherited.targets.append(&mut inherited.vendor_base);
+            inherited.targets.append(&mut inherited.vendor_gui);
+            inherited.vendor = false;
+        }
+        selection.include(inherited);
         let affected = self.apply(&mut state, selection)?;
         self.proxies(&root)?;
         self.refresh_docs(&state, affected, skip_docs)?;
@@ -325,6 +333,13 @@ impl Store {
 
     fn refresh_docs(&self, state: &State, mut affected: Vec<String>, skip: bool) -> Result<()> {
         if affected.is_empty() {
+            return Ok(());
+        }
+        if state.manifest.schema == 3 {
+            // The target archives own their sites. Only the shared index is generated.
+            if !skip {
+                self.clear_docs(state, &[])?;
+            }
             return Ok(());
         }
         self.clear_docs(state, &affected)?;
