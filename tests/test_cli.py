@@ -388,8 +388,8 @@ class InstallerTests(unittest.TestCase):
             check=False,
         )
 
-    def bundled_release(self, version):
-        ids = ["toolchain-" + HOST, "tooling", "target-" + DEFAULT, "target-" + ALTERNATE]
+    def bundled_release(self, version, targets=(DEFAULT, ALTERNATE), *, ios=()):
+        ids = ["toolchain-" + HOST, "tooling", *("target-" + t for t in targets)]
         entries = [
             {f"bin/{DRIVER}": self.tool.read_bytes(), "VERSION": version.encode()},
             {"tooling/skill.txt": b"skill"},
@@ -398,7 +398,7 @@ class InstallerTests(unittest.TestCase):
                     f"lib/{target}/scoop.core.slib": b"core",
                     f"docs/{target}/index.html": b"bundled API",
                 }
-                for target in (DEFAULT, ALTERNATE)
+                for target in targets
             ),
         ]
         lines = [
@@ -410,9 +410,11 @@ class InstallerTests(unittest.TestCase):
             f'[hosts."{HOST}"]',
             f'toolchain = "{ids[0]}"',
             f'default-target = "{DEFAULT}"',
-            f'targets = ["{DEFAULT}", "{ALTERNATE}"]',
+            f"targets = {json.dumps(targets)}",
         ]
-        for target in (DEFAULT, ALTERNATE):
+        if ios:
+            lines.append(f"ios = {json.dumps(ios)}")
+        for target in targets:
             lines.extend([f'[targets."{target}"]', f'target = "target-{target}"'])
         for name, files in zip(ids, entries, strict=True):
             archive = self.archive(version, name, files)
@@ -421,6 +423,49 @@ class InstallerTests(unittest.TestCase):
                 *(f"{key} = {json.dumps(value)}" for key, value in archive.items()),
             ]
         (self.site / "versions" / f"{version}.toml").write_text("\n".join(lines) + "\n")
+
+    def test_shared_targets_upgrades_and_legacy_host_limits(self):
+        ios = ["aarch64-apple-ios", "aarch64-apple-ios-sim"]
+        targets = [DEFAULT, MINGW, *ios]
+        self.bundled_release("3.0.0", targets, ios=ios)
+        self.install("3.0.0")
+        self.requests.clear()
+        self.assertEqual(
+            self.cli("target", "list", "--installed").stdout.splitlines(),
+            [DEFAULT + " (installed)"],
+        )
+        self.assertIn(MINGW, self.cli("target", "list").stdout)
+        self.assertFalse(self.requests)
+        self.cli("target", "add", MINGW)
+        self.cli("target", "add", MINGW)
+        self.assertEqual(self.requests, [f"/3.0.0/target-{MINGW}.tar.xz"])
+        self.cli("component", "add", "ios")
+        self.cli("component", "add", "tooling")
+        old = self.state("3.0.0")
+        self.bundled_release("3.1.0", [DEFAULT])
+        self.requests.clear()
+        result = self.cli("update", "3.1.0", "--no-self-update", success=False)
+        for t in targets[1:]:
+            self.assertIn(t, result.stderr)
+        self.assertEqual(self.requests, ["/versions/3.1.0.toml"])
+        self.assertEqual(self.default(), "3.0.0")
+        self.assertEqual(self.state("3.0.0"), old)
+        self.bundled_release("3.2.0", targets, ios=ios)
+        self.cli("update", "3.2.0", "--no-self-update")
+        self.assertEqual(self.state("3.2.0")["components"], old["components"])
+        self.cli("target", "remove", ios[0])
+        installed = self.cli("target", "list", "--installed").stdout.splitlines()
+        self.assertIn(ios[1] + " (installed)", installed)
+        self.assertNotIn(ios[0] + " (installed)", installed)
+        self.assertIn(MINGW, (self.installed("3.2.0") / "docs/index.html").read_text())
+        self.bundled_release("3.3.0", targets)
+        path = self.site / "versions/3.3.0.toml"
+        path.write_text(path.read_text().replace(json.dumps(targets), json.dumps([DEFAULT])))
+        self.install("3.3.0")
+        self.requests.clear()
+        result = self.cli("target", "add", MINGW, "--toolchain", "3.3.0", success=False)
+        self.assertIn("3.3.0", result.stderr)
+        self.assertFalse(self.requests)
 
     def test_bundled_targets_and_independent_tooling(self):
         v = "3.0.0"

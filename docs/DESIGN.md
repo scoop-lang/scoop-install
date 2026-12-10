@@ -4,7 +4,7 @@
 
 ## 当前发行清单 schema 3
 
-宿主通过 `toolchain` 选择一个归档。默认安装再选择 `default-target` 的 `target` 归档；每个目标包包含 runtime、四个系统 Cone、离线文档、该目标自带的 SDK 和可用的 profiling 变体。可用目标由当前宿主的 `targets` 列出。Apple 的 `ios` 同时选择真机和模拟器两个目标。独立的 `tooling` 组件随用户选择增删。升级保留已选目标及 tooling。schema 1／2 的旧选择转换为同一目标的完整包，旧安装中的共享工具保留为 tooling。
+宿主通过 `toolchain` 选择一个归档。默认安装再选择 `default-target` 的 `target` 归档；每个目标包包含 runtime、四个系统 Cone、离线文档、该目标自带的 SDK 和可用的 profiling 变体。可用目标由当前版本的宿主记录列出。共享目标发行从顶层 `targets` 生成所有宿主的列表，默认目标在前，其余按 triple 排序。两种 iOS 目标齐全时各宿主均可用 `ios` 一次选择真机和模拟器。历史清单继续使用各自的列表。安装和查询无需探测本机 SDK。独立的 `tooling` 组件随用户选择增删。升级保留已选目标及 tooling。下载工具链组件前用新版本的宿主记录检查原选择，包含组合展开的目标。一次报告全部缺项并保留原默认版本。schema 1／2 的旧选择转换为同一目标的完整包，旧安装中的共享工具保留为 tooling。
 
 ## 安装器自身升级
 
