@@ -207,6 +207,19 @@ impl Store {
             state = installed;
         }
         let mut selection = state.selection.clone();
+        let available = &state.manifest.host(&self.host)?.targets;
+        let missing: Vec<_> = old
+            .targets()
+            .into_iter()
+            .filter(|target| !available.contains(target))
+            .collect();
+        ensure!(
+            missing.is_empty(),
+            "Release {} lacks selected targets for {}: {}. Keeping {current} as the default",
+            state.manifest.version,
+            self.host,
+            missing.join(", ")
+        );
         let mut inherited = old.selection;
         if state.manifest.schema == 3 && old.manifest.schema < 3 {
             inherited.tooling = true;

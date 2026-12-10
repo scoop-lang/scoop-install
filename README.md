@@ -27,6 +27,8 @@ scoop-install show
 
 不指定 target 时只装宿主默认目标；显式 `--target` 列表取代默认列表。schema 3 默认下载一个宿主工具链和所选目标包。每个目标包含四个系统库、runtime、文档、随附 SDK 及可用的 profiling 变体。共享 tooling（VSIX 与编程 skill）可独立增删。Windows 的三个 x64 ABI 共用一个宿主工具链。Windows 主驱动代理名为 `sco.exe`。将 `~/.scoop/bin`（Windows 的 `%USERPROFILE%\.scoop\bin`）加入 PATH 后，通过代理运行实际工具链。
 
+新发行可以跨宿主共享全部目标包，旧发行以各版本的清单为准。`target list` 列出当前版本可安装的目标，`target list --installed` 只列已安装项。首次安装仍只取一个默认目标。安装其他目标无需探测外部 SDK，编译、链接和运行的要求因目标而异。升级沿用所选目标和 tooling。若新版缺少已选目标，安装器在下载工具链组件前列出缺项，并保留旧版和原选择。
+
 版本选择优先级为命令行 `+<version>`、`SCOOP_TOOLCHAIN`、最近的 `scoop-toolchain.toml`、全局 default。缺少版本或项目要求的 target 时显示安装命令，不隐式下载。项目配置示例：
 
 ```toml
