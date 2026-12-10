@@ -7,7 +7,18 @@ use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
 
 use crate::model::valid_name;
-use crate::store::Store;
+use crate::store::{MANAGER, Store};
+
+pub(crate) fn is_proxy(name: &std::ffi::OsStr) -> bool {
+    let text = name.to_string_lossy();
+    (text == "scoop"
+        || text == "sco.exe"
+        || text == "scoopc"
+        || text == "scoopc.exe"
+        || text.starts_with("scoop-"))
+        && !text.starts_with("scoop-install")
+        && (!cfg!(windows) || text.ends_with(".exe"))
+}
 
 #[derive(Deserialize)]
 struct Project {
@@ -88,11 +99,7 @@ impl Store {
         let bin = self.home.join("bin");
         fs::create_dir_all(&bin)?;
         let executable = std::env::current_exe()?;
-        let manager_name = if cfg!(windows) {
-            "scoop-install.exe"
-        } else {
-            "scoop-install"
-        };
+        let manager_name = MANAGER;
         let manager = bin.join(manager_name);
         let fresh = !manager.is_file();
         if fresh {
@@ -110,17 +117,7 @@ impl Store {
         for entry in fs::read_dir(root.join("bin"))? {
             let entry = entry?;
             let name = entry.file_name();
-            let text = name.to_string_lossy();
-            if !(text == "scoop"
-                || text == "sco.exe"
-                || text == "scoopc"
-                || text == "scoopc.exe"
-                || text.starts_with("scoop-"))
-                || name == manager_name
-            {
-                continue;
-            }
-            if cfg!(windows) && !text.ends_with(".exe") {
+            if !is_proxy(&name) {
                 continue;
             }
             let destination = bin.join(&name);
@@ -167,6 +164,7 @@ impl Store {
         let mut command = Command::new(path);
         command
             .args(args)
+            .env_remove(crate::self_update::RESUMED_EXE)
             .env("SCOOP_TOOLCHAIN", version)
             .env("SCOOP_HOME", &self.home)
             .env("SCOOP_INSTALL_HOST", &self.host)

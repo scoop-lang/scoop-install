@@ -49,6 +49,9 @@ enum Action {
         manifest: Option<String>,
         #[arg(long)]
         skip_docs: bool,
+        /// Update the toolchain without checking for a new installer.
+        #[arg(long)]
+        no_self_update: bool,
     },
     Docs {
         #[command(flatten)]
@@ -295,7 +298,16 @@ impl Cli {
                 version,
                 manifest,
                 skip_docs,
-            } => store.update(&version, manifest.as_deref(), skip_docs)?,
+                no_self_update,
+            } => {
+                if !store.resume_self_update()?
+                    && !no_self_update
+                    && let Some(code) = store.self_update()?
+                {
+                    return Ok(code);
+                }
+                store.update(&version, manifest.as_deref(), skip_docs)?;
+            }
             Action::Docs { selection, target } => {
                 let version = selection.version(&store)?;
                 let _guard = store.toolchain_lock(&version)?;

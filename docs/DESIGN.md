@@ -6,6 +6,18 @@
 
 宿主通过 `toolchain` 选择一个归档。默认安装再选择 `default-target` 的 `target` 归档；每个目标包包含 runtime、四个系统 Cone、离线文档、该目标自带的 SDK 和可用的 profiling 变体。可用目标由当前宿主的 `targets` 列出。Apple 的 `ios` 同时选择真机和模拟器两个目标。独立的 `tooling` 组件随用户选择增删。升级保留已选目标及 tooling。schema 1／2 的旧选择转换为同一目标的完整包，旧安装中的共享工具保留为 tooling。
 
+## 安装器自身升级
+
+`update` 在原有工具链升级之前检查同一发行服务器的 `installers/latest.toml`。安装器索引使用 schema 1，包含独立的 `version` 和以运行平台 triple 为键的 `installers` 表；每项包含 `path`、`size`、`sha256`。路径固定为 `<version>/scoop-install-<host>`，Windows 增加 `.exe`。安装器不使用工具链的 latest 版本来推断自身版本，也不通过列举 R2 bucket 对象寻找版本。
+
+按语义版本优先级比较，只有更高版本才替换，不因 build metadata 改变而重装。下载平台取当前程序的实际 OS／架构，独立于 `--host`／`SCOOP_INSTALL_HOST`。索引查找失败或不含当前平台时提示后继续工具链升级；明确的新版本下载、摘要、大小、可执行性或版本检查失败时直接停止，保留当前安装器和工具链。`--no-self-update` 显式跳过检查。
+
+安装器下载复用组件归档的重试、进度和校验逻辑，临时文件位于管理目录的 `tmp/`。验证新程序的 `--version` 后，通过 `self-replace` 处理 Unix 原子替换和 Windows 正在运行的 executable 替换，再启动原路径的新程序，传递原参数及已解析的管理目录、镜像和工具链宿主。Unix 使用 exec 保留退出码和信号行为；Windows 等待子进程并返回其退出码。内部环境标记只让本次继续执行跳过重复检查，在启动工具链或文档子进程时移除。
+
+新版继续执行前同步现有 `bin/scoop-install` 和依赖通知。Unix 的代理软链接自动指向新版；Windows 的硬链接或复制代理需要重新建立，只处理已安装工具链导出的命令，保留用户的其他程序。Windows 暂时仍被旧进程占用的代理文件移动到 `tmp/self-update-obsolete/`，下次升级检查时清理。安装器升级使用管理目录的独立文件锁，重启前释放锁和清理下载临时目录。工具链升级保持原来的目标、组件、默认版本切换和失败处理；两种升级分别提交，工具链失败不回滚已经升级的安装器。
+
+release workflow 从四个平台的构建产物生成安装器索引，先上传版本目录下的二进制，再上传 `SHA256SUMS`，最后为稳定版发布 `installers/latest.toml`。可变索引使用 `no-cache`，预发布版不覆盖稳定入口；根目录的工具链索引保持原有发布合同。具体操作见[使用说明](../README.md)。
+
 ## 首版设计
 
 日期：2026-11-11。状态：安装、组件操作、更新、代理、项目版本选择、缓存和编辑器接入已实现；平台验证范围与发行产物见 [Scoop 实施记录](https://github.com/scoop-lang/scoop/blob/codex/scoop-install/docs/distribution/IMPLEMENTATION.md)。

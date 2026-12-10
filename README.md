@@ -2,14 +2,14 @@
 
 Scoop 工具链、target 与可选组件的独立安装和版本管理程序。源码仓库为 [scoop-lang/scoop-install](https://github.com/scoop-lang/scoop-install)，不依赖 Scoop 编译器、LLVM 或 Python 运行。
 
-安装器 `0.4.0` 使用以下 R2 发布路径。
+安装器 `0.5.0` 使用以下 R2 发布路径。
 
-- [Apple Silicon macOS](https://release.scoop-lang.org/installers/0.4.0/scoop-install-aarch64-apple-darwin)
-- [x86-64 GNU/Linux](https://release.scoop-lang.org/installers/0.4.0/scoop-install-x86_64-unknown-linux-gnu)
-- [ARM64 GNU/Linux](https://release.scoop-lang.org/installers/0.4.0/scoop-install-aarch64-unknown-linux-gnu)
-- [x64 Windows](https://release.scoop-lang.org/installers/0.4.0/scoop-install-x86_64-pc-windows-gnullvm.exe)
+- [Apple Silicon macOS](https://release.scoop-lang.org/installers/0.5.0/scoop-install-aarch64-apple-darwin)
+- [x86-64 GNU/Linux](https://release.scoop-lang.org/installers/0.5.0/scoop-install-x86_64-unknown-linux-gnu)
+- [ARM64 GNU/Linux](https://release.scoop-lang.org/installers/0.5.0/scoop-install-aarch64-unknown-linux-gnu)
+- [x64 Windows](https://release.scoop-lang.org/installers/0.5.0/scoop-install-x86_64-pc-windows-gnullvm.exe)
 
-[SHA256SUMS](https://release.scoop-lang.org/installers/0.4.0/SHA256SUMS) 提供校验值。将文件命名为 `scoop-install`（Windows 为 `scoop-install.exe`），macOS／Linux 执行 `chmod +x scoop-install`。第一次可用 `./scoop-install toolchain install latest` 安装；之后将管理目录的 `bin` 加入 PATH。安装器版本与 Scoop 工具链版本独立管理。
+[SHA256SUMS](https://release.scoop-lang.org/installers/0.5.0/SHA256SUMS) 提供校验值。将文件命名为 `scoop-install`（Windows 为 `scoop-install.exe`），macOS／Linux 执行 `chmod +x scoop-install`。第一次可用 `./scoop-install toolchain install latest` 安装；之后将管理目录的 `bin` 加入 PATH。安装器版本与 Scoop 工具链版本独立管理。
 
 支持 schema 3 的安装器在 macOS 上使用以下命令。
 
@@ -41,7 +41,11 @@ Apple Silicon 宿主可用 `component add ios` 一起安装设备与模拟器两
 
 每个目标包自带离线 API 文档。首次安装可用 `--skip-docs` 跳过顶层索引生成，后续用 `scoop-install docs --toolchain <version>` 重试。文档失败保留已装工具链并显示重试命令；下载、摘要检查或解包失败不会激活不完整工具链。更新保留所选目标及 tooling，成功后切换 default，保留旧版本供显式删除。
 
-HTTP(S) 索引和组件归档下载遇到网络错误、超时、HTTP 408／429／5xx 或归档不完整时，最多尝试 4 次，重试前依次等待 1、2、4 秒。每次重试从头下载，失败的临时文件会清理；404 等永久错误、本地文件错误及 SHA-256 校验失败直接报错。连接和单次网络读取的超时为 30 秒。
+从 `0.5.0` 起，`scoop-install update` 首先检查 `<dist-server>/installers/latest.toml`，发现更高的安装器版本时，下载当前机器对应的二进制，校验大小、SHA-256 和程序报告的版本，再替换当前运行的安装器。新版安装器使用原来的参数、工作目录和环境继续升级工具链，并同步管理目录中的安装器、代理和依赖通知。即使工具链随后升级失败，已经完成的安装器升级也会保留。`--host` 只选择工具链宿主，不改变自身升级所下载的平台。使用 `0.4.0` 及更早版本的用户需要先手动更换安装器一次。
+
+镜像缺少安装器索引、索引检查失败或没有发布当前机器的安装器时，显示提示并继续升级工具链；已经发现新版后，安装器下载、校验或替换失败会停止本次升级。离线验收或只升级工具链时，可使用 `scoop-install update --no-self-update`；`--manifest` 仍只指定工具链索引。
+
+HTTP(S) 索引、安装器二进制和组件归档下载遇到网络错误、超时、HTTP 408／429／5xx 或文件不完整时，最多尝试 4 次，重试前依次等待 1、2、4 秒。每次重试从头下载，失败的临时文件会清理；404 等永久错误、本地文件错误及 SHA-256 校验失败不重试。连接和单次网络读取的超时为 30 秒。
 
 组件下载在交互终端的标准错误输出显示进度条、已下载／总大小和平均速度，重试时重置进度。输出重定向或 `TERM=dumb` 时使用普通文本日志。
 
@@ -63,7 +67,7 @@ cargo build --release
 
 ## 安装器发布
 
-推送 `v*` tag 触发 `.github/workflows/release.yml`；tag 必须与 `Cargo.toml` 的安装器版本一致，例如 `version = "0.4.0"` 对应 `v0.4.0`。发布复用四平台 CI，完成格式检查、lint、CLI 测试和对应 Rust target 的 release 构建；Windows 使用固定版本、校验 SHA-256 的 LLVM-MinGW 构建 `x86_64-pc-windows-gnullvm`。
+推送 `v*` tag 触发 `.github/workflows/release.yml`；tag 必须与 `Cargo.toml` 的安装器版本一致，例如 `version = "0.5.0"` 对应 `v0.5.0`。发布复用四平台 CI，完成格式检查、lint、CLI 测试和对应 Rust target 的 release 构建；Windows 使用固定版本、校验 SHA-256 的 LLVM-MinGW 构建 `x86_64-pc-windows-gnullvm`。
 
 在仓库的 **Settings → Secrets and variables → Actions** 配置以下值。
 
@@ -75,5 +79,7 @@ cargo build --release
 | Secret | `R2_SECRET_ACCESS_KEY` | R2 S3 API Secret Access Key |
 
 R2 凭据需要对 `scoop-releases` bucket 的对象读写权限。配置为空或仍以 `PLACEHOLDER` 开头时，上传步骤会明确报错。发布通过 R2 的 S3 API 上传到 `s3://scoop-releases/installers/<去掉 v 的版本>/`，保持上述四个二进制文件名，全部上传成功后再上传 `SHA256SUMS`；相同文件也上传到 GitHub Releases。重新运行失败的发布可重试上传。
+
+发布流程用 `tools/installer_manifest.py` 从四个平台的真实产物生成 `latest.toml`，包含安装器版本和各二进制相对于索引的路径、大小及 SHA-256。稳定版本在全部二进制和 `SHA256SUMS` 上传成功后，最后将该索引发布到 `s3://scoop-releases/installers/latest.toml`，使用 `Cache-Control: no-cache`。预发布版本不会覆盖这个最新稳定版本入口。GitHub Releases 也附带本次生成的索引。安装器索引与根目录用于工具链的 `latest.toml` 独立。
 
 [完整设计](docs/DESIGN.md) · [Scoop 打包设计](https://github.com/scoop-lang/scoop/blob/main/docs/distribution/PACKAGING-DESIGN.md) · [发行索引](https://github.com/scoop-lang/scoop/blob/main/docs/distribution/MANIFEST.md)

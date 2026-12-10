@@ -107,13 +107,58 @@ pub fn reader(url: &Url) -> Result<Box<dyn Read>> {
     }
 }
 
-fn text(url: &Url) -> Result<String> {
+pub(crate) fn text(url: &Url) -> Result<String> {
     with_retry(url, || {
         let mut bytes = Vec::new();
         reader(url)?
             .read_to_end(&mut bytes)
             .map_err(|error| download_error(error.into()))?;
         String::from_utf8(bytes).context("Manifest is not valid UTF-8")
+    })
+}
+
+pub(crate) fn download(url: &Url, archive: &Archive, path: &Path) -> Result<()> {
+    eprintln!("Downloading {url} ({} bytes)", archive.size);
+    with_retry(url, || {
+        let mut staged =
+            tempfile::NamedTempFile::new_in(path.parent().context("Download path has no parent")?)?;
+        let mut source = reader(url)?;
+        let mut progress = DownloadProgress::new(archive.size);
+        let mut digest = Sha256::new();
+        let mut size = 0;
+        let mut buffer = [0_u8; 64 * 1024];
+        loop {
+            let count = match source.read(&mut buffer) {
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+                result => result.map_err(|error| download_error(error.into()))?,
+            };
+            if count == 0 {
+                break;
+            }
+            staged.write_all(&buffer[..count])?;
+            digest.update(&buffer[..count]);
+            size += count as u64;
+            progress.set_position(size);
+        }
+        if size != archive.size {
+            return Err(anyhow::anyhow!(
+                "Incomplete archive {url}: {size} bytes, expected {}",
+                archive.size
+            )
+            .context(TransientDownload));
+        }
+        ensure!(
+            digest
+                .finalize()
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect::<String>()
+                .eq_ignore_ascii_case(&archive.sha256),
+            "SHA-256 mismatch for {url}"
+        );
+        staged.persist(path).map_err(|error| error.error)?;
+        progress.finish();
+        Ok(())
     })
 }
 
@@ -125,11 +170,21 @@ struct Latest {
 }
 
 impl Store {
+    pub(crate) fn server_url(&self) -> Result<Url> {
+        let mut base = location(&self.server)?;
+        if !base.path().ends_with('/') {
+            base.path_segments_mut()
+                .map_err(|()| anyhow::anyhow!("Invalid distribution server: {}", self.server))?
+                .push("");
+        }
+        Ok(base)
+    }
+
     pub fn manifest(&self, version: &str, explicit: Option<&str>) -> Result<(Manifest, String)> {
         let (url, release) = if let Some(explicit) = explicit {
             (location(explicit)?, None)
         } else {
-            let base = location(&format!("{}/", self.server.trim_end_matches('/')))?;
+            let base = self.server_url()?;
             if version == "latest" {
                 let latest_url = base.join("latest.toml")?;
                 let latest: Latest = toml::from_str(&text(&latest_url)?)?;
@@ -175,47 +230,7 @@ impl Store {
             return Ok(path);
         }
         let url = Url::parse(manifest_url)?.join(&archive.path)?;
-        eprintln!("Downloading {url} ({} bytes)", archive.size);
-        with_retry(&url, || {
-            let mut staged = tempfile::NamedTempFile::new_in(self.home.join("downloads"))?;
-            let mut source = reader(&url)?;
-            let mut progress = DownloadProgress::new(archive.size);
-            let mut digest = Sha256::new();
-            let mut size = 0;
-            let mut buffer = [0_u8; 64 * 1024];
-            loop {
-                let count = match source.read(&mut buffer) {
-                    Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
-                    result => result.map_err(|error| download_error(error.into()))?,
-                };
-                if count == 0 {
-                    break;
-                }
-                staged.write_all(&buffer[..count])?;
-                digest.update(&buffer[..count]);
-                size += count as u64;
-                progress.set_position(size);
-            }
-            if size != archive.size {
-                return Err(anyhow::anyhow!(
-                    "Incomplete archive {url}: {size} bytes, expected {}",
-                    archive.size
-                )
-                .context(TransientDownload));
-            }
-            ensure!(
-                digest
-                    .finalize()
-                    .iter()
-                    .map(|byte| format!("{byte:02x}"))
-                    .collect::<String>()
-                    .eq_ignore_ascii_case(&archive.sha256),
-                "SHA-256 mismatch for {url}"
-            );
-            staged.persist(&path).map_err(|error| error.error)?;
-            progress.finish();
-            Ok(())
-        })?;
+        download(&url, archive, &path)?;
         Ok(path)
     }
 }

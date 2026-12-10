@@ -9,6 +9,11 @@ use crate::model::{State, valid_name};
 
 pub const STATE: &str = ".scoop-install/state.toml";
 pub const FILES: &str = ".scoop-install/files.toml";
+pub const MANAGER: &str = if cfg!(windows) {
+    "scoop-install.exe"
+} else {
+    "scoop-install"
+};
 
 #[derive(Default, Deserialize, Serialize)]
 pub struct Settings {
