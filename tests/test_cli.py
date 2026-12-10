@@ -6,7 +6,9 @@ import io
 import json
 import os
 import platform
+import shutil
 import subprocess
+import sys
 import tarfile
 import tempfile
 import threading
@@ -39,6 +41,12 @@ ALTERNATE = (
     else HOST.removesuffix("-gnu") + "-musl"
 )
 MINGW = "x86_64-w64-windows-llvm-mingw-msvcrt"
+INSTALLER_HOSTS = (
+    "aarch64-apple-darwin",
+    "x86_64-unknown-linux-gnu",
+    "aarch64-unknown-linux-gnu",
+    "x86_64-pc-windows-gnullvm",
+)
 
 
 class InstallerTests(unittest.TestCase):
@@ -61,6 +69,44 @@ class InstallerTests(unittest.TestCase):
             ],
             check=True,
         )
+        cls.upgraded_binary = Path(cls.support.name) / ("scoop-install-new" + EXE)
+        # Ask Cargo which artifacts belong to this build; old compiler outputs
+        # may coexist in deps/ and must not be selected by filename or timestamp.
+        build_args = ["cargo", "build", "--locked", "--message-format=json"]
+        if cls.binary.parent.parent.name == HOST:
+            build_args.extend(["--target", HOST])
+        if cls.binary.parent.name == "release":
+            build_args.append("--release")
+        artifacts = {}
+        library_paths = set()
+        for line in subprocess.check_output(build_args, cwd=ROOT, text=True).splitlines():
+            item = json.loads(line)
+            if item["reason"] == "compiler-artifact":
+                for filename in item["filenames"]:
+                    library_paths.add(f"dependency={Path(filename).parent}")
+                    if filename.endswith(".rlib"):
+                        artifacts[item["target"]["name"]] = filename
+            elif item["reason"] == "build-script-executed":
+                library_paths.update(item["linked_paths"])
+        compile_args = [
+            "rustc",
+            "--edition",
+            "2024",
+            "--target",
+            HOST,
+            "-O",
+            str(ROOT / "tests/self_update.rs"),
+            "-o",
+            str(cls.upgraded_binary),
+        ]
+        for path in sorted(library_paths):
+            compile_args.extend(["-L", path])
+        for name in ("scoop_install", "anyhow", "clap"):
+            compile_args.extend(["--extern", f"{name}={artifacts[name]}"])
+        linker = os.environ.get(f"CARGO_TARGET_{HOST.upper().replace('-', '_')}_LINKER")
+        if linker:
+            compile_args.extend(["-C", f"linker={linker}"])
+        subprocess.run(compile_args, check=True)
 
     @classmethod
     def tearDownClass(cls):
@@ -120,6 +166,8 @@ class InstallerTests(unittest.TestCase):
                 self.environment.pop(name)
         self.environment.pop("SCOOP_TOOLCHAIN", None)
         self.environment.pop("SCOOP_INSTALL_HOST", None)
+        self.environment.pop("SCOOP_INSTALL_SELF_UPDATE_EXE", None)
+        self.environment.pop("SCOOP_INSTALL_TEST_EXIT", None)
         self.release("1.0.0")
         self.release("2.0.0")
 
@@ -295,6 +343,40 @@ class InstallerTests(unittest.TestCase):
     def default(self):
         return tomllib.loads((self.home / "settings.toml").read_text())["default"]
 
+    def installer_release(self, version="99.0.0", content=None):
+        directory = self.site / "installers" / version
+        directory.mkdir(parents=True, exist_ok=True)
+        if content is None:
+            content = self.upgraded_binary.read_bytes()
+        for host in INSTALLER_HOSTS:
+            name = f"scoop-install-{host}" + (".exe" if "windows" in host else "")
+            (directory / name).write_bytes(content)
+        subprocess.run(
+            [sys.executable, str(ROOT / "tools/installer_manifest.py"), version, str(directory)],
+            check=True,
+        )
+        (directory / "latest.toml").replace(directory.parent / "latest.toml")
+        return directory / (f"scoop-install-{HOST}" + EXE)
+
+    def use_managed_installer(self):
+        self.binary = self.home / "bin" / ("scoop-install" + EXE)
+
+    def use_standalone_installer(self):
+        directory = self.root / "standalone 中文 installer"
+        directory.mkdir()
+        binary = directory / ("scoop-install" + EXE)
+        shutil.copy2(self.binary, binary)
+        self.binary = binary
+
+    def assert_installer_unchanged(self, original):
+        self.assertEqual(self.binary.read_bytes(), original)
+        self.assertEqual(self.default(), "1.0.0")
+        self.assertFalse(self.installed("2.0.0").exists())
+        self.assertFalse(
+            any(path == "/latest.toml" or path.startswith("/2.0.0/") for path in self.requests)
+        )
+        self.assertEqual(list((self.home / "tmp").iterdir()), [])
+
     def proxy(self, *args, environment=None, cwd=None):
         return subprocess.run(
             [str(self.home / "bin" / DRIVER), *args],
@@ -368,6 +450,294 @@ class InstallerTests(unittest.TestCase):
             set(self.state("3.0.0")["components"]),
             {"toolchain-" + HOST, "tooling", "target-" + ALTERNATE},
         )
+
+    @unittest.skipUnless(HOST in INSTALLER_HOSTS, "no installer release for this host")
+    def test_self_update_restarts_new_manager_and_preserves_toolchain_selection(self):
+        self.install("1.0.0", "--target", ALTERNATE, "--component", "gui,vendor")
+        custom = self.home / "bin" / ("scoop-user-command" + EXE)
+        custom.write_bytes(b"user-owned executable")
+        self.installer_release()
+        self.use_managed_installer()
+        self.requests.clear()
+        result = self.cli("update", "--skip-docs")
+        installer_path = f"/installers/99.0.0/scoop-install-{HOST}{EXE}"
+        self.assertEqual(self.requests[:2], ["/installers/latest.toml", installer_path])
+        self.assertEqual(self.requests.count("/installers/latest.toml"), 1)
+        self.assertEqual(self.requests.count(installer_path), 1)
+        self.assertIn("Running upgraded scoop-install test fixture", result.stderr)
+        self.assertIn("continuing toolchain update", result.stderr)
+        self.assertEqual(self.cli("--version").stdout.strip(), "scoop-install 99.0.0")
+        self.assertEqual(self.binary.read_bytes(), self.upgraded_binary.read_bytes())
+        self.assertEqual(custom.read_bytes(), b"user-owned executable")
+        self.assertEqual(self.default(), "2.0.0")
+        components = self.state("2.0.0")["components"]
+        self.assertIn("gui-" + ALTERNATE, components)
+        self.assertIn("vendor-llvm", components)
+        self.assertNotIn("base-" + DEFAULT, components)
+        self.assertTrue(self.installed("1.0.0").is_dir())
+        self.assertEqual(self.proxy("--version").stdout.strip(), "2.0.0")
+        self.assertEqual(
+            (self.home / "bin" / DRIVER).read_bytes(), self.upgraded_binary.read_bytes()
+        )
+        notices = self.home / "share/licenses/scoop-install/THIRD-PARTY.txt"
+        self.assertEqual(notices.read_bytes(), (ROOT / "licenses/THIRD-PARTY.txt").read_bytes())
+        if not WINDOWS:
+            self.assertEqual(list((self.home / "tmp").iterdir()), [])
+
+    @unittest.skipUnless(HOST in INSTALLER_HOSTS, "no installer release for this host")
+    def test_self_update_updates_standalone_copy_and_preserves_explicit_arguments(self):
+        self.install()
+        self.installer_release()
+        self.use_standalone_installer()
+        self.requests.clear()
+        environment = {
+            **self.environment,
+            "SCOOP_HOME": str(self.root / "unused home"),
+            "SCOOP_DIST_SERVER": "http://127.0.0.1:1",
+        }
+        result = self.cli(
+            "--home",
+            str(self.home),
+            "update",
+            "2.0.0",
+            "--manifest",
+            "versions/2.0.0.toml",
+            "--skip-docs",
+            "--dist-server",
+            self.environment["SCOOP_DIST_SERVER"],
+            environment=environment,
+            cwd=self.site,
+        )
+        self.assertIn("Running upgraded scoop-install test fixture", result.stderr)
+        self.assertEqual(self.default(), "2.0.0")
+        self.assertEqual(self.binary.read_bytes(), self.upgraded_binary.read_bytes())
+        self.assertEqual(
+            (self.home / "bin" / ("scoop-install" + EXE)).read_bytes(),
+            self.upgraded_binary.read_bytes(),
+        )
+        self.assertEqual(len(self.requests), 2)
+        self.assertFalse((self.root / "unused home").exists())
+        self.assertFalse((self.installed("2.0.0") / "docs/index.html").exists())
+
+    @unittest.skipUnless(HOST in INSTALLER_HOSTS, "no installer release for this host")
+    def test_self_update_survives_a_subsequent_toolchain_failure(self):
+        self.install("1.0.0", "--component", "gui")
+        self.release("2.0.0", gui=False)
+        self.installer_release()
+        self.use_managed_installer()
+        self.requests.clear()
+        result = self.cli("update", "--skip-docs", success=False)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("Running upgraded scoop-install test fixture", result.stderr)
+        self.assertEqual(self.binary.read_bytes(), self.upgraded_binary.read_bytes())
+        self.assertEqual(self.default(), "1.0.0")
+        self.assertFalse(self.installed("2.0.0").exists())
+        self.assertFalse(any(path.startswith("/2.0.0/") for path in self.requests))
+
+    @unittest.skipUnless(HOST in INSTALLER_HOSTS, "no installer release for this host")
+    def test_self_update_preserves_the_replacement_exit_code(self):
+        self.install()
+        self.installer_release()
+        self.use_managed_installer()
+        result = self.cli(
+            "update",
+            "--skip-docs",
+            success=False,
+            environment={**self.environment, "SCOOP_INSTALL_TEST_EXIT": "37"},
+        )
+        self.assertEqual(result.returncode, 37)
+        self.assertEqual(self.default(), "1.0.0")
+        self.assertEqual(self.binary.read_bytes(), self.upgraded_binary.read_bytes())
+
+    @unittest.skipUnless(HOST in INSTALLER_HOSTS, "no installer release for this host")
+    def test_self_update_runs_before_requiring_a_default_toolchain(self):
+        self.installer_release()
+        self.use_standalone_installer()
+        result = self.cli("update", success=False)
+        self.assertIn("No default toolchain to update", result.stderr)
+        self.assertIn("Running upgraded scoop-install test fixture", result.stderr)
+        self.assertEqual(self.binary.read_bytes(), self.upgraded_binary.read_bytes())
+        self.assertFalse((self.home / "settings.toml").exists())
+
+    @unittest.skipUnless(HOST in INSTALLER_HOSTS, "no installer release for this host")
+    def test_self_update_checksum_failure_preserves_installer_and_toolchain(self):
+        self.install()
+        binary = self.installer_release()
+        content = binary.read_bytes()
+        binary.write_bytes(bytes([content[0] ^ 1]) + content[1:])
+        self.use_managed_installer()
+        original = self.binary.read_bytes()
+        self.requests.clear()
+        result = self.cli("update", "--skip-docs", success=False)
+        self.assertIn("SHA-256 mismatch", result.stderr)
+        self.assertNotIn("retrying", result.stderr)
+        self.assertEqual(len(self.requests), 2)
+        self.assert_installer_unchanged(original)
+
+    @unittest.skipUnless(HOST in INSTALLER_HOSTS, "no installer release for this host")
+    def test_self_update_incomplete_binary_retries_then_preserves_original(self):
+        self.install()
+        binary = self.installer_release()
+        binary.write_bytes(binary.read_bytes()[:100])
+        self.use_managed_installer()
+        original = self.binary.read_bytes()
+        self.requests.clear()
+        result = self.cli("update", "--skip-docs", success=False)
+        self.assertIn("failed after 4 attempts", result.stderr)
+        self.assertIn("Incomplete archive", result.stderr)
+        self.assertEqual(result.stderr.count("retrying in"), 3)
+        self.assertEqual(self.requests.count(f"/installers/99.0.0/scoop-install-{HOST}{EXE}"), 4)
+        self.assert_installer_unchanged(original)
+
+    @unittest.skipUnless(HOST in INSTALLER_HOSTS, "no installer release for this host")
+    def test_self_update_retries_index_and_interrupted_binary_download(self):
+        self.install()
+        binary = self.installer_release()
+        content = binary.read_bytes()
+        self.responses["/installers/latest.toml"] = [(503, b"busy", None)]
+        path = f"/installers/99.0.0/scoop-install-{HOST}{EXE}"
+        self.responses[path] = [
+            (429, b"limited", None),
+            (200, content[: len(content) // 2], len(content)),
+        ]
+        self.use_managed_installer()
+        self.requests.clear()
+        result = self.cli("update", "--skip-docs")
+        self.assertEqual(self.requests.count("/installers/latest.toml"), 2)
+        self.assertEqual(self.requests.count(path), 3)
+        self.assertEqual(result.stderr.count("retrying in"), 3)
+        self.assertEqual(self.binary.read_bytes(), content)
+        self.assertEqual(self.default(), "2.0.0")
+
+    @unittest.skipUnless(HOST in INSTALLER_HOSTS, "no installer release for this host")
+    def test_self_update_missing_binary_does_not_retry_or_update_toolchain(self):
+        self.install()
+        self.installer_release().unlink()
+        self.use_managed_installer()
+        original = self.binary.read_bytes()
+        self.requests.clear()
+        result = self.cli("update", "--skip-docs", success=False)
+        self.assertIn("404", result.stderr)
+        self.assertNotIn("retrying", result.stderr)
+        self.assertEqual(len(self.requests), 2)
+        self.assert_installer_unchanged(original)
+
+    @unittest.skipUnless(HOST in INSTALLER_HOSTS, "no installer release for this host")
+    def test_self_update_rejects_a_wrong_version_or_invalid_executable(self):
+        self.install()
+        self.use_managed_installer()
+        original = self.binary.read_bytes()
+        for content in (original, b"not an executable"):
+            with self.subTest(valid_executable=content == original):
+                self.installer_release(content=content)
+                self.requests.clear()
+                self.cli("update", "--skip-docs", success=False)
+                self.assertEqual(len(self.requests), 2)
+                self.assert_installer_unchanged(original)
+
+    @unittest.skipUnless(HOST in INSTALLER_HOSTS, "no installer release for this host")
+    def test_self_update_download_uses_native_host_instead_of_toolchain_override(self):
+        self.install()
+        self.installer_release()
+        self.use_managed_installer()
+        self.requests.clear()
+        self.cli("--host", ALTERNATE, "update", "--skip-docs", success=False)
+        self.assertEqual(
+            self.requests[:2],
+            ["/installers/latest.toml", f"/installers/99.0.0/scoop-install-{HOST}{EXE}"],
+        )
+        self.assertEqual(self.binary.read_bytes(), self.upgraded_binary.read_bytes())
+        self.assertEqual(self.default(), "1.0.0")
+
+    @unittest.skipUnless(HOST in INSTALLER_HOSTS, "no installer release for this host")
+    def test_self_update_works_with_a_local_distribution_server(self):
+        self.install()
+        self.installer_release()
+        self.use_managed_installer()
+        self.requests.clear()
+        self.cli("--dist-server", str(self.site), "update", "--skip-docs")
+        self.assertEqual(self.requests, [])
+        self.assertEqual(self.default(), "2.0.0")
+        self.assertEqual(self.binary.read_bytes(), self.upgraded_binary.read_bytes())
+
+    def test_update_can_explicitly_skip_self_update(self):
+        self.install()
+        self.installer_release()
+        original = (self.home / "bin" / ("scoop-install" + EXE)).read_bytes()
+        self.requests.clear()
+        self.cli("update", "--no-self-update", "--skip-docs")
+        self.assertFalse(any(path.startswith("/installers/") for path in self.requests))
+        self.assertEqual(self.default(), "2.0.0")
+        self.assertEqual((self.home / "bin" / ("scoop-install" + EXE)).read_bytes(), original)
+
+    def test_update_does_not_download_equal_or_older_installers(self):
+        self.install()
+        current = self.cli("--version").stdout.split()[-1]
+        for version in (current, "0.0.1", current.split("+")[0] + "+build.1"):
+            with self.subTest(version=version):
+                self.installer_release(version)
+                self.cli("default", "1.0.0")
+                self.requests.clear()
+                self.cli("update", "--skip-docs")
+                self.assertEqual(self.requests.count("/installers/latest.toml"), 1)
+                self.assertFalse(
+                    any(path.startswith(f"/installers/{version}/") for path in self.requests)
+                )
+                self.assertEqual(self.default(), "2.0.0")
+
+    def test_update_continues_when_installer_index_is_missing_or_invalid(self):
+        self.install()
+        self.requests.clear()
+        result = self.cli("update", "--skip-docs")
+        self.assertIn("Could not check for scoop-install updates", result.stderr)
+        self.assertIn("404", result.stderr)
+        self.assertEqual(self.default(), "2.0.0")
+        directory = self.site / "installers"
+        directory.mkdir()
+        for text in (
+            "invalid TOML",
+            'schema = 2\nversion = "99.0.0"\n[installers]\n',
+            'schema = 1\nversion = "../../invalid"\n[installers]\n',
+        ):
+            with self.subTest(index=text):
+                (directory / "latest.toml").write_text(text)
+                self.cli("default", "1.0.0")
+                result = self.cli("update", "--skip-docs")
+                self.assertIn("Could not check for scoop-install updates", result.stderr)
+                self.assertEqual(self.default(), "2.0.0")
+
+    def test_update_continues_when_no_installer_is_published_for_native_host(self):
+        self.install()
+        directory = self.site / "installers"
+        directory.mkdir()
+        (directory / "latest.toml").write_text('schema = 1\nversion = "99.0.0"\n[installers]\n')
+        self.requests.clear()
+        result = self.cli("update", "--skip-docs")
+        self.assertIn("No scoop-install 99.0.0 binary is published", result.stderr)
+        self.assertEqual(self.requests[0], "/installers/latest.toml")
+        self.assertEqual(self.default(), "2.0.0")
+
+    @unittest.skipUnless(HOST in INSTALLER_HOSTS, "no installer release for this host")
+    def test_self_update_rejects_invalid_archive_metadata_before_downloading(self):
+        self.install()
+        self.installer_release()
+        self.use_managed_installer()
+        original = self.binary.read_bytes()
+        index = self.site / "installers/latest.toml"
+        text = index.read_text()
+        archive = tomllib.loads(text)["installers"][HOST]
+        changes = (
+            (f'path = "{archive["path"]}"', 'path = "../../scoop-install"'),
+            (f'sha256 = "{archive["sha256"]}"', 'sha256 = "invalid"'),
+            (f"size = {archive['size']}", "size = 0"),
+        )
+        for old, new in changes:
+            with self.subTest(field=old.split(" = ")[0]):
+                index.write_text(text.replace(old, new))
+                self.requests.clear()
+                self.cli("update", "--skip-docs", success=False)
+                self.assertEqual(self.requests, ["/installers/latest.toml"])
+                self.assert_installer_unchanged(original)
 
     def test_explicit_target_replaces_default_and_reuses_installed_components(self):
         self.install("1.0.0", "--target", ALTERNATE)

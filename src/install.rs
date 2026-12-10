@@ -427,6 +427,7 @@ impl Store {
         }
         let status = command
             .current_dir(&root)
+            .env_remove(crate::self_update::RESUMED_EXE)
             .status()
             .context("Run API documentation generator")?;
         ensure!(status.success(), "API documentation exited with {status}");

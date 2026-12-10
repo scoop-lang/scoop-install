@@ -57,6 +57,9 @@ jobs:
     env:
       RELEASE_VERSION: ${{ needs.version.outputs.version }}
     steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@v8
         with:
           pattern: scoop-install-*
@@ -76,6 +79,7 @@ jobs:
           done
           sha256sum "${installers[@]}" > SHA256SUMS
           sha256sum --check SHA256SUMS
+          python3 ../tools/installer_manifest.py "$RELEASE_VERSION" .
       - name: Upload installers to Cloudflare R2
         working-directory: dist
         env:
@@ -87,6 +91,7 @@ jobs:
           AWS_EC2_METADATA_DISABLED: 'true'
           AWS_RETRY_MODE: standard
           AWS_MAX_ATTEMPTS: '4'
+          PRERELEASE: ${{ needs.version.outputs.prerelease }}
         run: |
           for name in R2_ACCOUNT_ID R2_BUCKET_NAME AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY; do
             value="${!name}"
@@ -108,6 +113,14 @@ jobs:
             --endpoint-url "$endpoint" --only-show-errors --no-progress \
             --content-type text/plain \
             --cache-control 'public, max-age=31536000, immutable'
+          # Stable installers become discoverable only after every binary and
+          # the checksum list are available. Do not cache the mutable index.
+          if [[ "$PRERELEASE" == false ]]; then
+            aws s3 cp latest.toml "s3://${R2_BUCKET_NAME}/installers/latest.toml" \
+              --endpoint-url "$endpoint" --only-show-errors --no-progress \
+              --content-type application/toml \
+              --cache-control 'no-cache'
+          fi
           echo "Published installers to $destination/" >> "$GITHUB_STEP_SUMMARY"
       - name: Publish the same files to GitHub Releases
         env:
