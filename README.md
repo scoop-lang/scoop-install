@@ -2,14 +2,14 @@
 
 Scoop 工具链、target 与可选组件的独立安装和版本管理程序。源码仓库为 [scoop-lang/scoop-install](https://github.com/scoop-lang/scoop-install)，不依赖 Scoop 编译器、LLVM 或 Python 运行。
 
-安装器 `0.5.0` 使用以下 R2 发布路径。
+安装器 `0.6.0` 使用以下 R2 发布路径。
 
-- [Apple Silicon macOS](https://release.scoop-lang.org/installers/0.5.0/scoop-install-aarch64-apple-darwin)
-- [x86-64 GNU/Linux](https://release.scoop-lang.org/installers/0.5.0/scoop-install-x86_64-unknown-linux-gnu)
-- [ARM64 GNU/Linux](https://release.scoop-lang.org/installers/0.5.0/scoop-install-aarch64-unknown-linux-gnu)
-- [x64 Windows](https://release.scoop-lang.org/installers/0.5.0/scoop-install-x86_64-pc-windows-gnullvm.exe)
+- [Apple Silicon macOS](https://release.scoop-lang.org/installers/0.6.0/scoop-install-aarch64-apple-darwin)
+- [x86-64 GNU/Linux](https://release.scoop-lang.org/installers/0.6.0/scoop-install-x86_64-unknown-linux-gnu)
+- [ARM64 GNU/Linux](https://release.scoop-lang.org/installers/0.6.0/scoop-install-aarch64-unknown-linux-gnu)
+- [x64 Windows](https://release.scoop-lang.org/installers/0.6.0/scoop-install-x86_64-pc-windows-gnullvm.exe)
 
-[SHA256SUMS](https://release.scoop-lang.org/installers/0.5.0/SHA256SUMS) 提供校验值。将文件命名为 `scoop-install`（Windows 为 `scoop-install.exe`），macOS／Linux 执行 `chmod +x scoop-install`。第一次可用 `./scoop-install toolchain install latest` 安装；之后将管理目录的 `bin` 加入 PATH。安装器版本与 Scoop 工具链版本独立管理。
+[SHA256SUMS](https://release.scoop-lang.org/installers/0.6.0/SHA256SUMS) 提供校验值。将文件命名为 `scoop-install`（Windows 为 `scoop-install.exe`），macOS／Linux 执行 `chmod +x scoop-install`。第一次可用 `./scoop-install toolchain install latest` 安装；之后将管理目录的 `bin` 加入 PATH。安装器版本与 Scoop 工具链版本独立管理。
 
 支持 schema 3 的安装器在 macOS 上使用以下命令。
 
@@ -17,7 +17,7 @@ Scoop 工具链、target 与可选组件的独立安装和版本管理程序。�
 scoop-install toolchain install latest
 scoop-install toolchain install 0.0.0-dev.20261111 --target x86_64-apple-darwin
 scoop-install target add aarch64-apple-darwin
-scoop-install component add tooling
+scoop-install component list
 scoop-install component add ios
 scoop-install default 0.0.0-dev.20261111
 scoop-install run 0.0.0-dev.20261111 scoop --version
@@ -25,9 +25,9 @@ scoop-install update
 scoop-install show
 ```
 
-不指定 target 时只装宿主默认目标；显式 `--target` 列表取代默认列表。schema 3 默认下载一个宿主工具链和所选目标包。每个目标包含四个系统库、runtime、文档、随附 SDK 及可用的 profiling 变体。共享 tooling（VSIX 与编程 skill）可独立增删。Windows 的三个 x64 ABI 共用一个宿主工具链。Windows 主驱动代理名为 `sco.exe`。将 `~/.scoop/bin`（Windows 的 `%USERPROFILE%\.scoop\bin`）加入 PATH 后，通过代理运行实际工具链。
+不指定 target 时只装宿主默认目标；显式 `--target` 列表取代默认列表。schema 3 默认下载一个宿主工具链和所选目标包。每个目标包含配套系统库、runtime、文档、随附 SDK 及可用的 profiling 变体。`component list` 按当前发行清单列出可选组件，允许列表为空。使用 `component add <name>` 或安装时传入 `--component <name>` 选择所需组件。Windows 的三个 x64 ABI 共用一个宿主工具链。Windows 主驱动代理名为 `sco.exe`。将 `~/.scoop/bin`（Windows 的 `%USERPROFILE%\.scoop\bin`）加入 PATH 后，通过代理运行实际工具链。
 
-新发行可以跨宿主共享全部目标包，旧发行以各版本的清单为准。`target list` 列出当前版本可安装的目标，`target list --installed` 只列已安装项。首次安装仍只取一个默认目标。安装其他目标无需探测外部 SDK，编译、链接和运行的要求因目标而异。升级沿用所选目标和 tooling。若新版缺少已选目标，安装器在下载工具链组件前列出缺项，并保留旧版和原选择。
+新发行可以跨宿主共享全部目标包，旧发行以各版本的清单为准。`target list` 列出当前版本可安装的目标，`target list --installed` 只列已安装项。首次安装仍只取一个默认目标。安装其他目标无需探测外部 SDK，编译、链接和运行的要求因目标而异。升级保留所选目标和新版仍提供的附加组件。已取消的组件留在旧版本中，新组件按需添加。若新版缺少已选目标，安装器在下载工具链组件前列出缺项，并保留旧版和原选择。
 
 版本选择优先级为命令行 `+<version>`、`SCOOP_TOOLCHAIN`、最近的 `scoop-toolchain.toml`、全局 default。缺少版本或项目要求的 target 时显示安装命令，不隐式下载。项目配置示例：
 
@@ -39,9 +39,9 @@ targets = ["aarch64-apple-darwin"]
 
 Apple Silicon 宿主可用 `component add ios` 一起安装设备与模拟器两个目标。也可用 `target add` 单独选择。旧版 schema 1／2 发行继续按其清单安装和更新。
 
-`target list --installed`、`component list --installed` 查询所选版本；`--toolchain <version>` 显式选择。`target remove <target>` 删除目标的四库、runtime、SDK 和文档。`component remove tooling` 单独移除 skill 和 VSIX。删除当前默认 toolchain 前先选择另一版本。
+`target list --installed`、`component list --installed` 查询所选版本；`--toolchain <version>` 显式选择。`target remove <target>` 删除目标的系统库、runtime、SDK 和文档。`component remove <name>` 移除所选组件。删除当前默认 toolchain 前先选择另一版本。
 
-每个目标包自带离线 API 文档。首次安装可用 `--skip-docs` 跳过顶层索引生成，后续用 `scoop-install docs --toolchain <version>` 重试。文档失败保留已装工具链并显示重试命令；下载、摘要检查或解包失败不会激活不完整工具链。更新保留所选目标及 tooling，成功后切换 default，保留旧版本供显式删除。
+每个目标包自带离线 API 文档。首次安装可用 `--skip-docs` 跳过顶层索引生成，后续用 `scoop-install docs --toolchain <version>` 重试。文档失败保留已装工具链并显示重试命令；下载、摘要检查或解包失败不会激活不完整工具链。更新成功后切换 default，保留旧版本供显式删除。
 
 从 `0.5.0` 起，`scoop-install update` 首先检查 `<dist-server>/installers/latest.toml`，发现更高的安装器版本时，下载当前机器对应的二进制，校验大小、SHA-256 和程序报告的版本，再替换当前运行的安装器。新版安装器使用原来的参数、工作目录和环境继续升级工具链，并同步管理目录中的安装器、代理和依赖通知。即使工具链随后升级失败，已经完成的安装器升级也会保留。`--host` 只选择工具链宿主，不改变自身升级所下载的平台。使用 `0.4.0` 及更早版本的用户需要先手动更换安装器一次。
 
@@ -69,7 +69,7 @@ cargo build --release
 
 ## 安装器发布
 
-推送 `v*` tag 触发 `.github/workflows/release.yml`；tag 必须与 `Cargo.toml` 的安装器版本一致，例如 `version = "0.5.0"` 对应 `v0.5.0`。发布复用四平台 CI，完成格式检查、lint、CLI 测试和对应 Rust target 的 release 构建；Windows 使用固定版本、校验 SHA-256 的 LLVM-MinGW 构建 `x86_64-pc-windows-gnullvm`。
+推送 `v*` tag 触发 `.github/workflows/release.yml`；tag 必须与 `Cargo.toml` 的安装器版本一致，例如 `version = "0.6.0"` 对应 `v0.6.0`。发布复用四平台 CI，完成格式检查、lint、CLI 测试和对应 Rust target 的 release 构建；Windows 使用固定版本、校验 SHA-256 的 LLVM-MinGW 构建 `x86_64-pc-windows-gnullvm`。
 
 在仓库的 **Settings → Secrets and variables → Actions** 配置以下值。
 
