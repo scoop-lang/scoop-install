@@ -43,11 +43,9 @@ pub struct Manifest {
     pub release: String,
     pub version: String,
     pub revision: String,
-    pub sources: Option<String>,
-    pub tools: Option<String>,
-    pub tooling: Option<String>,
-    #[serde(rename = "vendor-llvm")]
-    pub vendor_llvm: Option<String>,
+    // Top-level archive names, including the names used by older releases.
+    #[serde(flatten)]
+    pub shared: BTreeMap<String, String>,
     pub hosts: BTreeMap<String, Host>,
     pub targets: BTreeMap<String, Target>,
     pub archives: BTreeMap<String, Archive>,
@@ -75,33 +73,12 @@ impl Manifest {
         valid_name(&self.release)?;
         ensure!(!self.revision.is_empty(), "Manifest has no source revision");
         ensure!(!self.hosts.is_empty(), "Manifest has no hosts");
-        let mut references = BTreeSet::new();
-        if self.schema == 3 {
-            references.insert(
-                self.tooling
-                    .as_deref()
-                    .ok_or_else(|| anyhow::anyhow!("Missing tooling archive"))?,
-            );
-        } else {
-            references.insert(
-                self.tools
-                    .as_deref()
-                    .ok_or_else(|| anyhow::anyhow!("Missing tools archive"))?,
-            );
-            references.insert(
-                self.sources
-                    .as_deref()
-                    .ok_or_else(|| anyhow::anyhow!("Missing sources archive"))?,
-            );
-        }
-        references.extend(self.vendor_llvm.as_deref());
         for (name, host) in &self.hosts {
             valid_name(name)?;
             ensure!(
                 host.targets.contains(&host.default_target),
                 "Default target missing for {name}"
             );
-            references.insert(&host.bin);
             for target in host.ios.iter().flatten() {
                 ensure!(
                     host.targets.contains(target)
@@ -116,18 +93,40 @@ impl Manifest {
                 ensure!(self.targets.contains_key(target), "Missing target {target}");
             }
         }
-        for (name, target) in &self.targets {
+        for name in self.targets.keys() {
             valid_name(name)?;
-            references.insert(&target.base);
-            references.extend(
-                target
-                    .vendor_base
-                    .iter()
-                    .chain(&target.vendor_gui)
-                    .map(String::as_str),
-            );
-            references.extend(target.gui.as_deref());
-            references.extend(target.native.as_deref());
+        }
+        let references = self.platform_archives();
+        let mut named = BTreeSet::new();
+        for (name, id) in &self.shared {
+            valid_name(name)?;
+            if self.schema == 3 {
+                ensure!(
+                    named.insert(id.as_str()),
+                    "Duplicate component archive {id}"
+                );
+                ensure!(
+                    !references.contains(id.as_str()),
+                    "Component {name} refers to a host or target archive"
+                );
+            }
+            ensure!(self.archives.contains_key(id), "Missing archive {id}");
+        }
+        if self.schema == 3 {
+            for id in self.archives.keys() {
+                if !references.contains(id.as_str()) && !named.contains(id.as_str()) {
+                    ensure!(
+                        !self.shared.contains_key(id),
+                        "Ambiguous component name {id}"
+                    );
+                }
+            }
+            if self.hosts.values().any(|host| host.ios.is_some()) {
+                ensure!(
+                    !self.optional_components().contains_key("ios"),
+                    "Ambiguous component name ios"
+                );
+            }
         }
         for component in references {
             ensure!(
@@ -144,6 +143,47 @@ impl Manifest {
             ensure!(!archive.path.is_empty(), "Missing archive path for {name}");
         }
         Ok(())
+    }
+
+    fn platform_archives(&self) -> BTreeSet<&str> {
+        let mut ids: BTreeSet<_> = self.hosts.values().map(|host| host.bin.as_str()).collect();
+        for target in self.targets.values() {
+            ids.insert(&target.base);
+            ids.extend(target.gui.as_deref());
+            ids.extend(target.native.as_deref());
+            ids.extend(
+                target
+                    .vendor_base
+                    .iter()
+                    .chain(&target.vendor_gui)
+                    .map(String::as_str),
+            );
+        }
+        ids
+    }
+
+    /// Exclude every host and target, even those unavailable on the current host.
+    pub fn optional_components(&self) -> BTreeMap<&str, &str> {
+        let mut assigned = self.platform_archives();
+        let mut names = BTreeMap::new();
+        for (name, id) in &self.shared {
+            assigned.insert(id.as_str());
+            names.insert(name.as_str(), id.as_str());
+        }
+        for id in self.archives.keys().map(String::as_str) {
+            if !assigned.contains(id) {
+                names.entry(id).or_insert(id);
+            }
+        }
+        names
+    }
+
+    pub fn has_vendor(&self, host: &Host) -> bool {
+        self.shared.contains_key("vendor-llvm")
+            || host.targets.iter().any(|name| {
+                let target = &self.targets[name];
+                !target.vendor_base.is_empty() || !target.vendor_gui.is_empty()
+            })
     }
 
     pub fn host(&self, host: &str) -> Result<&Host> {
@@ -170,17 +210,12 @@ pub fn upgrade_manifest(document: &mut toml::Value) -> Result<bool> {
     let table = document
         .as_table_mut()
         .ok_or_else(|| anyhow::anyhow!("Expected manifest table"))?;
-    let vendor = table
-        .remove("vendor")
-        .ok_or_else(|| anyhow::anyhow!("Missing vendor archive"))?;
-    table.insert("vendor-llvm".into(), vendor);
-    table.insert(
-        "tools".into(),
-        table
-            .get("sources")
-            .cloned()
-            .ok_or_else(|| anyhow::anyhow!("Missing sources archive"))?,
-    );
+    if let Some(vendor) = table.remove("vendor") {
+        table.insert("vendor-llvm".into(), vendor);
+    }
+    if let Some(sources) = table.get("sources").cloned() {
+        table.insert("tools".into(), sources);
+    }
     let targets = table
         .get_mut("targets")
         .and_then(toml::Value::as_table_mut)
@@ -221,7 +256,9 @@ pub struct Selection {
     pub vendor_gui: BTreeSet<String>,
     pub vendor: bool,
     pub ios: bool,
-    pub tooling: bool,
+    // The installed archive set also records these choices in pre-0.6 states.
+    #[serde(skip)]
+    pub extra: BTreeSet<String>,
 }
 
 fn select(set: &mut BTreeSet<String>, value: &str, add: bool) {
@@ -240,7 +277,7 @@ impl Selection {
         self.vendor_gui.extend(other.vendor_gui);
         self.vendor |= other.vendor;
         self.ios |= other.ios;
-        self.tooling |= other.tooling;
+        self.extra.extend(other.extra);
     }
 
     fn ios_targets<'a>(&self, manifest: &'a Manifest, host: &str) -> Result<&'a [String]> {
@@ -288,19 +325,25 @@ impl Selection {
         target: Option<&str>,
         add: bool,
     ) -> Result<()> {
-        if manifest.schema == 3 && component != "ios" {
+        let host_entry = manifest.host(host)?;
+        if manifest.schema == 3 && !(component == "ios" && host_entry.ios.is_some()) {
             ensure!(
-                component == "tooling" && target.is_none(),
-                "Expected tooling or ios; use target add/remove for target libraries and SDKs"
+                target.is_none(),
+                "Component {component} does not take --target"
             );
-            self.tooling = add;
+            ensure!(
+                manifest.optional_components().contains_key(component),
+                "Release {} has no component {component} for {host}",
+                manifest.version
+            );
+            select(&mut self.extra, component, add);
             return Ok(());
         }
         match (component, target) {
-            ("sources" | "tools", None) => {
+            ("sources" | "tools", None) if manifest.shared.contains_key(component) => {
                 ensure!(add, "{component} is required and cannot be removed")
             }
-            ("vendor", None) => self.vendor = add,
+            ("vendor", None) if manifest.has_vendor(host_entry) => self.vendor = add,
             ("ios", None) => {
                 ensure!(
                     manifest.host(host)?.ios.is_some(),
@@ -337,9 +380,7 @@ impl Selection {
                     }
                 }
             }
-            _ => bail!(
-                "Expected tools, sources, vendor, ios, or gui/vendor-base/vendor-gui with --target"
-            ),
+            _ => bail!("Unavailable component {component} or invalid --target for {host}"),
         }
         Ok(())
     }
@@ -347,16 +388,21 @@ impl Selection {
     pub fn archives(&self, manifest: &Manifest, host: &str) -> Result<BTreeSet<String>> {
         let mut result = BTreeSet::from([manifest.host(host)?.bin.clone()]);
         if manifest.schema == 3 {
-            if self.tooling {
-                result.extend(manifest.tooling.clone());
+            let available = manifest.optional_components();
+            for name in &self.extra {
+                let id = available
+                    .get(name.as_str())
+                    .ok_or_else(|| anyhow::anyhow!("Missing component {name}"))?;
+                result.insert((*id).to_owned());
             }
             for target in self.targets.iter().chain(self.ios_targets(manifest, host)?) {
                 result.insert(manifest.target(host, target)?.base.clone());
             }
             return Ok(result);
         }
-        result.extend(manifest.tools.clone());
-        result.extend(manifest.sources.clone());
+        for name in ["tools", "sources"] {
+            result.extend(manifest.shared.get(name).cloned());
+        }
         let ios = self.ios_targets(manifest, host)?;
         for name in self.targets.iter().chain(ios) {
             let target = manifest.target(host, name)?;
@@ -394,7 +440,7 @@ impl Selection {
             }
         }
         if self.vendor {
-            result.extend(manifest.vendor_llvm.clone());
+            result.extend(manifest.shared.get("vendor-llvm").cloned());
         }
         Ok(result)
     }
@@ -419,12 +465,18 @@ impl State {
                 .ok_or_else(|| anyhow::anyhow!("Missing installed manifest"))?,
         )?;
         let mut state: Self = document.try_into()?;
-        if old {
+        if state.manifest.schema == 3 {
+            for (name, id) in state.manifest.optional_components() {
+                if state.components.contains(id) {
+                    state.selection.extra.insert(name.to_owned());
+                }
+            }
+        } else if old {
             let host = state.manifest.host(&state.host)?;
             state.selection.vendor = state
                 .manifest
-                .vendor_llvm
-                .as_ref()
+                .shared
+                .get("vendor-llvm")
                 .is_some_and(|a| state.components.contains(a));
             for name in &host.targets {
                 let t = &state.manifest.targets[name];

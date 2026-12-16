@@ -30,6 +30,7 @@ enum Action {
     Toolchain(Toolchain),
     #[command(subcommand)]
     Target(Target),
+    /// List or change components offered by a toolchain release.
     #[command(subcommand)]
     Component(Component),
     Default {
@@ -71,6 +72,7 @@ enum Toolchain {
         #[arg(long, value_delimiter = ',')]
         target: Vec<String>,
         #[arg(long, value_delimiter = ',')]
+        /// Optional components from this release (comma-separated).
         component: Vec<String>,
         #[arg(long)]
         skip_docs: bool,
@@ -252,16 +254,22 @@ impl Cli {
             }) => {
                 let state = store.state(&selection.version(&store)?)?;
                 let selection = &state.selection;
-                let mut names = if state.manifest.schema == 3 {
-                    vec![("tooling".into(), selection.tooling)]
-                } else {
-                    vec![
-                        ("tools".into(), true),
-                        ("sources".into(), true),
-                        ("vendor".into(), selection.vendor),
-                    ]
-                };
                 let host = state.manifest.host(&store.host)?;
+                let mut names = Vec::new();
+                if state.manifest.schema == 3 {
+                    for name in state.manifest.optional_components().keys() {
+                        names.push(((*name).to_owned(), selection.extra.contains(*name)));
+                    }
+                } else {
+                    for name in ["tools", "sources"] {
+                        if state.manifest.shared.contains_key(name) {
+                            names.push((name.into(), true));
+                        }
+                    }
+                    if state.manifest.has_vendor(host) {
+                        names.push(("vendor".into(), selection.vendor));
+                    }
+                }
                 if host.ios.is_some() {
                     names.push(("ios".into(), selection.ios));
                 }

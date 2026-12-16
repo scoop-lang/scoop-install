@@ -160,7 +160,9 @@ impl Store {
             }
         }
         for component in components {
-            if matches!(component.as_str(), "gui" | "vendor-base" | "vendor-gui") {
+            if state.manifest.schema == 2
+                && matches!(component.as_str(), "gui" | "vendor-base" | "vendor-gui")
+            {
                 for target in &selected {
                     selection.component(
                         &state.manifest,
@@ -221,12 +223,31 @@ impl Store {
             missing.join(", ")
         );
         let mut inherited = old.selection;
-        if state.manifest.schema == 3 && old.manifest.schema < 3 {
-            inherited.tooling = true;
-            inherited.targets.append(&mut inherited.gui);
-            inherited.targets.append(&mut inherited.vendor_base);
-            inherited.targets.append(&mut inherited.vendor_gui);
-            inherited.vendor = false;
+        if inherited.ios
+            && state.manifest.host(&self.host)?.ios != old.manifest.host(&self.host)?.ios
+        {
+            inherited.ios = false;
+            inherited
+                .targets
+                .extend(old.manifest.host(&self.host)?.ios.iter().flatten().cloned());
+        }
+        if state.manifest.schema == 3 {
+            if old.manifest.schema < 3 {
+                // Schema 2 shipped tools by default. Preserve them only where still offered.
+                if old.manifest.shared.contains_key("tools") {
+                    inherited.extra.insert("tooling".into());
+                }
+                inherited.targets.append(&mut inherited.gui);
+                inherited.targets.append(&mut inherited.vendor_base);
+                inherited.targets.append(&mut inherited.vendor_gui);
+                inherited.vendor = false;
+            }
+            let available = state.manifest.optional_components();
+            inherited
+                .extra
+                .retain(|name| available.contains_key(name.as_str()));
+        } else {
+            inherited.extra.clear();
         }
         selection.include(inherited);
         let affected = self.apply(&mut state, selection)?;

@@ -388,11 +388,13 @@ class InstallerTests(unittest.TestCase):
             check=False,
         )
 
-    def bundled_release(self, version, targets=(DEFAULT, ALTERNATE), *, ios=()):
-        ids = ["toolchain-" + HOST, "tooling", *("target-" + t for t in targets)]
+    def bundled_release(
+        self, version, targets=(DEFAULT, ALTERNATE), *, ios=(), extras=(), aliases=None
+    ):
+        ids = ["toolchain-" + HOST, *extras, *("target-" + t for t in targets)]
         entries = [
             {f"bin/{DRIVER}": self.tool.read_bytes(), "VERSION": version.encode()},
-            {"tooling/skill.txt": b"skill"},
+            *({f"{name}/skill.txt": version.encode()} for name in extras),
             *(
                 {
                     f"lib/{target}/scoop.core.slib": b"core",
@@ -406,7 +408,7 @@ class InstallerTests(unittest.TestCase):
             f'version = "{version}"',
             f'release = "{version}"',
             'revision = "new"',
-            'tooling = "tooling"',
+            *(f'{name} = "{value}"' for name, value in (aliases or {}).items()),
             f'[hosts."{HOST}"]',
             f'toolchain = "{ids[0]}"',
             f'default-target = "{DEFAULT}"',
@@ -424,10 +426,99 @@ class InstallerTests(unittest.TestCase):
             ]
         (self.site / "versions" / f"{version}.toml").write_text("\n".join(lines) + "\n")
 
+    def test_release_without_optional_components(self):
+        self.bundled_release("3.0.0", extras=["foreign-host"])
+        path = self.site / "versions/3.0.0.toml"
+        with path.open("a") as manifest:
+            manifest.write(
+                f'[hosts.other]\ntoolchain = "foreign-host"\ndefault-target = "{DEFAULT}"\ntargets = ["{DEFAULT}"]\n'
+            )
+        self.install("3.0.0")
+        self.requests.clear()
+        self.assertEqual(self.cli("component", "list").stdout, "")
+        for command in ("add", "remove"):
+            for name in (
+                "tooling",
+                "ios",
+                "gui",
+                "foreign-host",
+                "target-" + ALTERNATE,
+                "toolchain-" + HOST,
+            ):
+                self.assertIn(name, self.cli("component", command, name, success=False).stderr)
+        self.assertFalse(self.requests)
+        self.cli("target", "add", ALTERNATE)
+        self.assertEqual(self.requests, [f"/3.0.0/target-{ALTERNATE}.tar.xz"])
+
+    def test_invalid_component_reference_fails_before_archive_download(self):
+        for aliases in (
+            {"symbols": "missing"},
+            {"symbols": "toolchain-" + HOST},
+            {"symbols": "target-" + ALTERNATE},
+            {"one": "symbols", "two": "symbols"},
+            {"manuals": "symbols"},
+        ):
+            with self.subTest(aliases=aliases):
+                self.bundled_release("3.0.0", extras=["symbols", "manuals"], aliases=aliases)
+                self.requests.clear()
+                self.cli("toolchain", "install", "3.0.0", success=False)
+                self.assertEqual(self.requests, ["/versions/3.0.0.toml"])
+                self.assertFalse(self.installed("3.0.0").exists())
+
+    def test_components_follow_manifest_names_across_updates(self):
+        self.bundled_release(
+            "3.0.0", extras=["tooling", "symbols-a", "gui"], aliases={"symbols": "symbols-a"}
+        )
+        self.install("3.0.0", "--component", "gui,symbols")
+        self.assertNotIn("/3.0.0/tooling.tar.xz", self.requests)
+        self.assertEqual(
+            self.cli("component", "list").stdout.splitlines(),
+            ["gui (installed)", "symbols (installed)", "tooling"],
+        )
+        self.cli("component", "add", "tooling", "--target", DEFAULT, success=False)
+        self.cli("component", "add", "tooling")
+        self.cli("component", "remove", "gui")
+        self.assertFalse((self.installed("3.0.0") / "gui/skill.txt").exists())
+        self.bundled_release(
+            "3.1.0", extras=["symbols-b", "manuals"], aliases={"symbols": "symbols-b"}
+        )
+        self.requests.clear()
+        self.cli("update", "3.1.0", "--no-self-update")
+        self.assertEqual(
+            self.cli("component", "list", "--installed").stdout.splitlines(),
+            ["symbols (installed)"],
+        )
+        self.assertNotIn("/3.1.0/manuals.tar.xz", self.requests)
+        self.assertTrue((self.installed("3.1.0") / "symbols-b/skill.txt").is_file())
+        self.assertTrue((self.installed("3.0.0") / "tooling/skill.txt").is_file())
+        self.bundled_release("3.2.0")
+        self.cli("update", "3.2.0", "--no-self-update")
+        self.assertEqual(self.cli("component", "list").stdout, "")
+        self.assertEqual(
+            set(self.state("3.2.0")["components"]), {"toolchain-" + HOST, "target-" + DEFAULT}
+        )
+
+    def test_legacy_update_can_drop_tools_and_ungroup_targets(self):
+        ios = ["aarch64-apple-ios", "aarch64-apple-ios-sim"]
+        self.install("1.0.0", "--component", "gui")
+        self.bundled_release("3.0.0", [DEFAULT, *ios], ios=ios)
+        self.cli("update", "3.0.0", "--no-self-update")
+        self.assertEqual(self.cli("component", "list").stdout.splitlines(), ["ios"])
+        self.cli("component", "add", "ios")
+        self.bundled_release("3.1.0", [DEFAULT, *ios])
+        self.cli("update", "3.1.0", "--no-self-update")
+        self.assertEqual(self.cli("component", "list").stdout, "")
+        self.assertEqual(
+            self.cli("target", "list", "--installed").stdout.splitlines(),
+            [t + " (installed)" for t in (DEFAULT, *ios)],
+        )
+
     def test_shared_targets_upgrades_and_legacy_host_limits(self):
         ios = ["aarch64-apple-ios", "aarch64-apple-ios-sim"]
         targets = [DEFAULT, MINGW, *ios]
-        self.bundled_release("3.0.0", targets, ios=ios)
+        self.bundled_release(
+            "3.0.0", targets, ios=ios, extras=["tooling"], aliases={"tooling": "tooling"}
+        )
         self.install("3.0.0")
         self.requests.clear()
         self.assertEqual(
@@ -450,7 +541,9 @@ class InstallerTests(unittest.TestCase):
         self.assertEqual(self.requests, ["/versions/3.1.0.toml"])
         self.assertEqual(self.default(), "3.0.0")
         self.assertEqual(self.state("3.0.0"), old)
-        self.bundled_release("3.2.0", targets, ios=ios)
+        self.bundled_release(
+            "3.2.0", targets, ios=ios, extras=["tooling"], aliases={"tooling": "tooling"}
+        )
         self.cli("update", "3.2.0", "--no-self-update")
         self.assertEqual(self.state("3.2.0")["components"], old["components"])
         self.cli("target", "remove", ios[0])
@@ -469,7 +562,7 @@ class InstallerTests(unittest.TestCase):
 
     def test_bundled_targets_and_independent_tooling(self):
         v = "3.0.0"
-        self.bundled_release(v)
+        self.bundled_release(v, extras=["tooling"], aliases={"tooling": "tooling"})
         self.install(v)
         self.assertFalse((self.installed(v) / "docs/index.html").exists())
         self.assertTrue((self.installed(v) / "docs" / DEFAULT / "index.html").is_file())
@@ -489,7 +582,7 @@ class InstallerTests(unittest.TestCase):
 
     def test_update_converts_legacy_selections_to_complete_targets(self):
         self.install("1.0.0", "--target", ALTERNATE, "--component", "gui")
-        self.bundled_release("3.0.0")
+        self.bundled_release("3.0.0", extras=["tooling"], aliases={"tooling": "tooling"})
         self.cli("update", "3.0.0")
         self.assertEqual(
             set(self.state("3.0.0")["components"]),
