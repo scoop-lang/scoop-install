@@ -2,14 +2,14 @@
 
 Scoop 工具链、target 与可选组件的独立安装和版本管理程序。源码仓库为 [scoop-lang/scoop-install](https://github.com/scoop-lang/scoop-install)，不依赖 Scoop 编译器、LLVM 或 Python 运行。
 
-安装器 `0.6.0` 使用以下 R2 发布路径。
+安装器 `0.6.1` 的 Linux x86_64 和 ARM64 版本在 Ubuntu 22.04（glibc 2.35）上构建和测试。安装的工具链与应用依赖各自的目标环境。下载地址如下。
 
-- [Apple Silicon macOS](https://release.scoop-lang.org/installers/0.6.0/scoop-install-aarch64-apple-darwin)
-- [x86-64 GNU/Linux](https://release.scoop-lang.org/installers/0.6.0/scoop-install-x86_64-unknown-linux-gnu)
-- [ARM64 GNU/Linux](https://release.scoop-lang.org/installers/0.6.0/scoop-install-aarch64-unknown-linux-gnu)
-- [x64 Windows](https://release.scoop-lang.org/installers/0.6.0/scoop-install-x86_64-pc-windows-gnullvm.exe)
+- [Apple Silicon macOS](https://release.scoop-lang.org/installers/0.6.1/scoop-install-aarch64-apple-darwin)
+- [x86-64 GNU/Linux](https://release.scoop-lang.org/installers/0.6.1/scoop-install-x86_64-unknown-linux-gnu)
+- [ARM64 GNU/Linux](https://release.scoop-lang.org/installers/0.6.1/scoop-install-aarch64-unknown-linux-gnu)
+- [x64 Windows](https://release.scoop-lang.org/installers/0.6.1/scoop-install-x86_64-pc-windows-gnullvm.exe)
 
-[SHA256SUMS](https://release.scoop-lang.org/installers/0.6.0/SHA256SUMS) 提供校验值。将文件命名为 `scoop-install`（Windows 为 `scoop-install.exe`），macOS／Linux 执行 `chmod +x scoop-install`。第一次可用 `./scoop-install toolchain install latest` 安装；之后将管理目录的 `bin` 加入 PATH。安装器版本与 Scoop 工具链版本独立管理。
+[SHA256SUMS](https://release.scoop-lang.org/installers/0.6.1/SHA256SUMS) 提供校验值。将文件命名为 `scoop-install`（Windows 为 `scoop-install.exe`），macOS／Linux 执行 `chmod +x scoop-install`。第一次可用 `./scoop-install toolchain install latest` 安装；之后将管理目录的 `bin` 加入 PATH。安装器版本与 Scoop 工具链版本独立管理。
 
 支持 schema 3 的安装器在 macOS 上使用以下命令。
 
@@ -69,7 +69,7 @@ cargo build --release
 
 ## 安装器发布
 
-推送 `v*` tag 触发 `.github/workflows/release.yml`；tag 必须与 `Cargo.toml` 的安装器版本一致，例如 `version = "0.6.0"` 对应 `v0.6.0`。发布复用四平台 CI，完成格式检查、lint、CLI 测试和对应 Rust target 的 release 构建；Windows 使用固定版本、校验 SHA-256 的 LLVM-MinGW 构建 `x86_64-pc-windows-gnullvm`。
+推送 `v*` tag 触发 `.github/workflows/release.yml`；tag 必须与 `Cargo.toml` 的安装器版本一致，例如 `version = "0.6.1"` 对应 `v0.6.1`。发布复用四平台 CI，完成格式检查、lint、CLI 测试和对应 Rust target 的 release 构建；Windows 使用固定版本、校验 SHA-256 的 LLVM-MinGW 构建 `x86_64-pc-windows-gnullvm`。
 
 在仓库的 **Settings → Secrets and variables → Actions** 配置以下值。
 
