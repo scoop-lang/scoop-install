@@ -29,11 +29,22 @@ jobs:
             host: x86_64-pc-windows-gnullvm
             suffix: '.exe'
     runs-on: ${{ matrix.runner }}
+    container: ${{ startsWith(matrix.runner, 'ubuntu-') && 'ubuntu:22.04' || '' }}
     timeout-minutes: 30
     defaults:
       run:
         shell: bash
     steps:
+      - name: Prepare the Ubuntu 22.04 build environment
+        if: runner.os == 'Linux'
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            build-essential ca-certificates curl git python3 xz-utils zstd
+          # Keep the runner's newer Python binaries out of the container tool cache.
+          mkdir -p /opt/jammy-tools
+          ln -s /opt/jammy-tools /opt/hostedtoolcache
+          echo 'AGENT_TOOLSDIRECTORY=/opt/jammy-tools' >> "$GITHUB_ENV"
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
@@ -61,6 +72,8 @@ jobs:
           'CARGO_TARGET_X86_64_PC_WINDOWS_GNULLVM_LINKER=x86_64-w64-mingw32-clang' >> $env:GITHUB_ENV
           'CC_x86_64_pc_windows_gnullvm=x86_64-w64-mingw32-clang' >> $env:GITHUB_ENV
       - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ runner.os == 'Linux' && 'ubuntu-22.04' || '' }}
       - name: Prepare temporary directory
         run: |
           mkdir -p tmp
